@@ -24,8 +24,19 @@ class AppContainer(ctx: Context) {
     val metadataRepo = MetadataRepository(ctx, db, settings, lyricsRepo)
     val playerManager = PlayerManager(ctx)
 }
-class MioApp : Application() {
+class MioApp : Application(), coil.ImageLoaderFactory {
     lateinit var container: AppContainer
+    // v1.1.55 — cap Coil's disk image cache at 50 MB (it was
+    // unbounded and grew with every album cover fetched).
+    override fun newImageLoader(): coil.ImageLoader =
+        coil.ImageLoader.Builder(this)
+            .diskCache {
+                coil.disk.DiskCache.Builder()
+                    .directory(java.io.File(cacheDir, "image_cache"))
+                    .maxSizeBytes(50L * 1024 * 1024)
+                    .build()
+            }
+            .build()
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)

@@ -181,6 +181,19 @@ object OtaUpdateChecker {
      * - No HTTP Range resume: a stale .tmp is discarded and the download
      *   restarts from 0%. Simpler and always correct.
      */
+    /** v1.1.55 — delete downloaded update APKs for versions other
+     *  than the running one (and stale .tmp files). Old APKs were
+     *  never cleaned, so every OTA left ~99 MB in the cache. */
+    fun cleanupOldApks(context: Context) {
+        runCatching {
+            val dir = File(context.cacheDir, "updates")
+            val current = "mio-player-${com.mio.player.BuildConfig.VERSION_NAME}.apk"
+            dir.listFiles()?.forEach { f ->
+                if (f.name != current) f.delete()
+            }
+        }
+    }
+
     suspend fun downloadApk(context: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File? =
         withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }

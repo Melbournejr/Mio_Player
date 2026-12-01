@@ -364,6 +364,15 @@ import kotlinx.coroutines.launch
             (dir.listFiles()?.sumOf { it.length() } ?: 0L) / (1024 * 1024)
         }
         Text("DSD fallback decode cache: $cacheSizeMb MB. Clear it to free space — fallback files will re-decode on next play.", color = MioTextSecondary, fontSize = 13.sp)
+        // v1.1.55 — storage breakdown for the other cache users.
+        val otaMb = remember {
+            (java.io.File(ctx.cacheDir, "updates").listFiles()?.sumOf { it.length() } ?: 0L) / (1024 * 1024)
+        }
+        val imageMb = remember {
+            fun dirSize(f: java.io.File): Long = if (f.isDirectory) (f.listFiles()?.sumOf { dirSize(it) } ?: 0L) else f.length()
+            dirSize(java.io.File(ctx.cacheDir, "image_cache")) / (1024 * 1024)
+        }
+        Text("APK cập nhật cũ: $otaMb MB (tự dọn khi mở app) · Cache ảnh bìa: $imageMb MB (tối đa 50 MB)", color = MioTextSecondary, fontSize = 13.sp)
         androidx.compose.material3.TextButton(onClick = {
             scope.launch {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

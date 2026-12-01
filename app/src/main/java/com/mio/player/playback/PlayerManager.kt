@@ -114,12 +114,12 @@ class PlayerManager(private val ctx: Context) {
          * without re-proving native DSD end to end: float ON also revives
          * the wrapper, which is deleted in v1.1.5.
          */
-        // v1.1.54 — float output ON: the mixer/BT path now runs
-        // float through AudioFlinger (better resampling/mixing,
-        // no PCM16 truncation grit on quiet passages), and the
-        // AAudio output accepts float too. All processors in the
-        // chain (decimator, Parametric, FFT tap) handle float.
-        const val ENABLE_AUDIO_FLOAT_OUTPUT = true
+        // v1.1.55 — float output OFF again: v1.1.54's float output
+        // broke native DSD (IllegalStateException right after the
+        // first decode packet, fallback transcode recovered). The
+        // PCM16 path is the proven one; background cleanliness is
+        // addressed by output routing, not a global float switch.
+        const val ENABLE_AUDIO_FLOAT_OUTPUT = false
 
         /**
          * Expected SHA-256 of the libffmpegJNI.so the app was built
@@ -621,6 +621,8 @@ class PlayerManager(private val ctx: Context) {
         runDsdDecodeProbe()
         scope.launch(Dispatchers.IO) {
             runCatching { DsdDecoder.pruneCacheNow(ctx.applicationContext) }
+        // v1.1.55 — drop update APKs of older versions at startup.
+        runCatching { com.mio.player.data.ota.OtaUpdateChecker.cleanupOldApks(ctx.applicationContext) }
         }
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(v: Boolean) {
@@ -737,6 +739,13 @@ class PlayerManager(private val ctx: Context) {
             }
             override fun onPlayerError(error: PlaybackException) {
                 MioLog.event(ctx, "Player error: ${error.errorCodeName} ${error.message}")
+                // v1.1.55 — full stack trace: the v1.1.54 DSD failure
+                // logged only "IllegalStateException: null", which
+                // cannot name the throw site.
+                runCatching {
+                    val trace = android.util.Log.getStackTraceString(error)
+                    MioLog.event(ctx, "Player error stack: ${trace.take(1500)}")
+                }
                 stopDsdStallWatch()
                 // v1.1.6: the numbers below are read AFTER the fatal
                 // error, when the player has ALREADY gone to STATE_IDLE

@@ -44,7 +44,7 @@ object DsdDecoder {
     private val inflight = mutableMapOf<String, Deferred<Uri?>>()
 
     /** v1.1.5: hard cap for the whole-file transcode WAV cache (see [pruneCache]). */
-    const val DSD_CACHE_CAP_BYTES: Long = 512L * 1024 * 1024
+    const val DSD_CACHE_CAP_BYTES: Long = 256L * 1024 * 1024
 
     private fun cacheKey(track: Track): String {
         val f = File(track.path)

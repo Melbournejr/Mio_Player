@@ -8,9 +8,12 @@ android {
         applicationId = "com.mio.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 67
-        versionName = "1.1.54"
+        versionCode = 68
+        versionName = "1.1.55"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // v1.1.55 — arm64 only: the x86_64 native libs were 36 MB
+        // of dead weight on phones.
+        ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
         // Fixed debug keystore committed in the repo (debug.keystore,
@@ -41,8 +44,16 @@ android {
         }
     }
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("debug") }
-        release { isMinifyEnabled = false; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }
+        // v1.1.55 — the shipped APK is the debug build type (debug
+        // signing key keeps OTA working), so shrink it too: R8 +
+        // resource shrinking cut the unshrunk ~64 MB of dex.
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
