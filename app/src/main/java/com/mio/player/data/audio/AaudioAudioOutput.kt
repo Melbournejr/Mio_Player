@@ -59,7 +59,9 @@ class AaudioAudioOutput(
     private val context: Context,
     private var engine: AaudioEngine,
     /** The requested (== actual, enforced by the engine) sample rate. */
-    private val sampleRate: Int
+    private val sampleRate: Int,
+    /** v1.1.54 — true when the sink feeds PCM float. */
+    private val useFloat: Boolean = false
 ) : AudioOutput {
 
     private val listeners = mutableSetOf<AudioOutput.Listener>()
@@ -115,7 +117,7 @@ class AaudioAudioOutput(
      *  base so getPositionUs stays relative to the new stream. */
     private fun reopenEngine(): Boolean {
         runCatching { engine.close() }
-        val fresh = AaudioEngine.open(sampleRate, 2) ?: return false
+        val fresh = AaudioEngine.open(sampleRate, 2, useFloat) ?: return false
         engine = fresh
         baseCaptured = false
         framesReadAtBase = 0L
@@ -178,12 +180,21 @@ class AaudioAudioOutput(
             scratchBuf.clear()
             val src = buffer.duplicate().order(ByteOrder.nativeOrder())
             val dst = scratchBuf.order(ByteOrder.nativeOrder())
-            val shortCount = remaining / 2
-            val srcShorts = src.asShortBuffer()
-            val dstShorts = dst.asShortBuffer()
-            for (i in 0 until shortCount) {
-                val scaled = (srcShorts.get(i) * volume).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                dstShorts.put(i, scaled.toShort())
+            if (useFloat) {
+                val floatCount = remaining / 4
+                val srcFloats = src.asFloatBuffer()
+                val dstFloats = dst.asFloatBuffer()
+                for (i in 0 until floatCount) {
+                    dstFloats.put(i, (srcFloats.get(i) * volume).coerceIn(-1f, 1f))
+                }
+            } else {
+                val shortCount = remaining / 2
+                val srcShorts = src.asShortBuffer()
+                val dstShorts = dst.asShortBuffer()
+                for (i in 0 until shortCount) {
+                    val scaled = (srcShorts.get(i) * volume).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    dstShorts.put(i, scaled.toShort())
+                }
             }
             scratchBuf.position(0)
             scratchBuf.limit(remaining)
@@ -454,23 +465,23 @@ class AaudioOutputProvider(
 
     @Throws(AudioOutputProvider.InitializationException::class)
     override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
-        if (aaudioAllowed && config.encoding == C.ENCODING_PCM_16BIT && config.channelMask == AudioFormat.CHANNEL_OUT_STEREO) {
-            val engine = AaudioEngine.open(config.sampleRate, 2)
+        if (aaudioAllowed && (config.encoding == C.ENCODING_PCM_16BIT || config.encoding == C.ENCODING_PCM_FLOAT) && config.channelMask == AudioFormat.CHANNEL_OUT_STEREO) {
+            val engine = AaudioEngine.open(config.sampleRate, 2, config.encoding == C.ENCODING_PCM_FLOAT)
             if (engine != null) {
                 lastAaudioState = AaudioState.Active(engine.sampleRate, engine.isExclusive, engine.isLowLatency)
                 // v1.1.40 — log the real outcome to mio-log.txt so the
                 // next user log proves whether exclusive engaged and at
                 // what rate, instead of the UI guessing.
                 com.mio.player.data.log.MioLog.event(context, "AAudio ACTIVE: ${engine.sampleRate} Hz exclusive=${engine.isExclusive} lowLatency=${engine.isLowLatency} bufFrames=${engine.bufferSizeInFrames}")
-                return AaudioAudioOutput(context, engine, config.sampleRate)
+                return AaudioAudioOutput(context, engine, config.sampleRate, config.encoding == C.ENCODING_PCM_FLOAT)
             }
             lastAaudioState = AaudioState.Fallback(
                 "AAudio không mở được ${config.sampleRate} Hz exclusive trên máy này — đã về mixer"
             )
             com.mio.player.data.log.MioLog.event(context, "AAudio FALLBACK: open failed for ${config.sampleRate} Hz (exclusive refused or rate unsupported) — using mixer")
         } else if (aaudioAllowed) {
-            lastAaudioState = AaudioState.Fallback("Định dạng không phải PCM 16-bit stereo — đã về mixer")
-            com.mio.player.data.log.MioLog.event(context, "AAudio FALLBACK: format not PCM16 stereo (encoding=${config.encoding}) — using mixer")
+            lastAaudioState = AaudioState.Fallback("Định dạng không phải PCM stereo — đã về mixer")
+            com.mio.player.data.log.MioLog.event(context, "AAudio FALLBACK: format not PCM stereo (encoding=${config.encoding}) — using mixer")
         } else if (bluetoothOutput && hiResEnabled) {
             lastAaudioState = AaudioState.Fallback("Đang ra Bluetooth — phát qua mixer (codec của hệ thống)")
         } else {

@@ -29,6 +29,13 @@ class AudioEffectsManager {
     /** Apply whichever EQ mode is active (plus nothing else — bass /
      *  virtualizer / loudness are applied by their own setters, as before). */
     fun applyCurrent() {
+        // v1.1.54 — if the effects were never attached (or were
+        // released) but a live session is known, attach now instead
+        // of silently writing nowhere.
+        if (eq == null && lastSessionId > 0 && !attaching) {
+            attach(lastSessionId)
+            return
+        }
         val e = eq
         if (eqMode == "parametric") {
             // Flatten the Android EQ so it cannot double-apply on top
@@ -107,19 +114,28 @@ class AudioEffectsManager {
      *  Lo-Fi) are gone; saved band values are unaffected (stored separately
      *  as CSV), only a saved old preset name may stop matching a chip. */
     val presets: Map<String, FloatArray> = EqPresets.BUILT_IN
+    private var attaching = false
+    /** Session the effects are currently attached to (0/-1 = none). */
+    fun attachedSessionId(): Int = lastSessionId
     fun attach(audioSessionId: Int) {
+        attaching = true
         release()
         lastSessionId = audioSessionId
         // v1.1.39 — AAudio mode has no audio session (UNSET = -1), so
         // there is nothing to attach the Android effects to. Return
         // early instead of throwing (and logging) for every effect.
-        if (audioSessionId <= 0) return
-        try { eq = Equalizer(0, audioSessionId).apply { enabled = true } } catch (e: Exception) { Log.w("MioFx", "EQ unavailable", e) }
-        try { bass = BassBoost(0, audioSessionId).apply { enabled = true } } catch (e: Exception) { Log.w("MioFx", "BassBoost unavailable", e) }
-        try { virt = Virtualizer(0, audioSessionId).apply { enabled = true } } catch (e: Exception) { Log.w("MioFx", "Virtualizer unavailable", e) }
+        if (audioSessionId <= 0) { attaching = false; return }
+        // v1.1.54 — high priority so this app holds effect control
+        // (at priority 0 another client can own the session's
+        // effects and band writes silently do nothing — the user
+        // dragged every band to -15 dB with zero audible change).
+        try { eq = Equalizer(1000, audioSessionId).apply { enabled = true } } catch (e: Exception) { Log.w("MioFx", "EQ unavailable", e) }
+        try { bass = BassBoost(1000, audioSessionId).apply { enabled = true } } catch (e: Exception) { Log.w("MioFx", "BassBoost unavailable", e) }
+        try { virt = Virtualizer(1000, audioSessionId).apply { enabled = true } } catch (e: Exception) { Log.w("MioFx", "Virtualizer unavailable", e) }
         try { loud = LoudnessEnhancer(audioSessionId).apply { enabled = true } } catch (e: Exception) { Log.w("MioFx", "Loudness unavailable", e) }
         // Re-apply the remembered values on the fresh effects.
         applyCurrent(); setBassBoost(bassStrength); setVirtualizer(virtStrength); setLoudness(loudnessMb)
+        attaching = false
     }
     /** v1.1.13 — preampDb is a uniform level offset: every band is written
      *  as (band + preampDb), clamped to ±15 dB. currentBands keeps the raw
@@ -179,7 +195,7 @@ class AudioEffectsManager {
         return runCatching {
             val n = e.numberOfBands.toInt()
             val levels = (0 until n).joinToString(",") { i -> (e.getBandLevel(i.toShort()) / 100).toString() }
-            "session=$lastSessionId eqEnabled=${e.enabled} bands=$n levels=[$levels] mode=$eqMode preamp=$preampDb"
+            "session=$lastSessionId eqEnabled=${e.enabled} hasControl=${e.hasControl()} bands=$n levels=[$levels] mode=$eqMode preamp=$preampDb"
         }.getOrElse { "session=$lastSessionId eqReadbackFailed=${it::class.java.simpleName} mode=$eqMode" }
     }
     fun release() { listOf(eq, bass, virt, loud).forEach { try { it?.release() } catch (_: Exception) {} }; eq=null; bass=null; virt=null; loud=null }

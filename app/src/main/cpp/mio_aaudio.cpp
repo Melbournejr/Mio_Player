@@ -40,7 +40,7 @@ Java_com_mio_player_data_audio_AaudioProbe_isAaudioAvailable(JNIEnv*, jclass) {
 // stream is shared/resampled and the caller falls back to AudioTrack.
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_mio_player_data_audio_AaudioEngine_nativeOpenStream(
-    JNIEnv*, jclass, jint sampleRate, jint channelCount) {
+    JNIEnv*, jclass, jint sampleRate, jint channelCount, jboolean useFloat) {
     AAudioStreamBuilder* builder = nullptr;
     aaudio_result_t result = AAudio_createStreamBuilder(&builder);
     if (result != AAUDIO_OK || builder == nullptr) {
@@ -50,7 +50,7 @@ Java_com_mio_player_data_audio_AaudioEngine_nativeOpenStream(
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSampleRate(builder, sampleRate);
     AAudioStreamBuilder_setChannelCount(builder, channelCount);
-    AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setFormat(builder, useFloat ? AAUDIO_FORMAT_PCM_FLOAT : AAUDIO_FORMAT_PCM_I16);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_EXCLUSIVE);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     // v1.1.53 — ask for ~500 ms of buffer capacity. The HAL default

@@ -45,9 +45,9 @@ class AaudioEngine private constructor(
          * back to AudioTrack. Also returns null when the native open
          * itself fails or the library did not load.
          */
-        fun open(sampleRate: Int, channelCount: Int): AaudioEngine? {
+        fun open(sampleRate: Int, channelCount: Int, useFloat: Boolean = false): AaudioEngine? {
             if (!AaudioProbe.isLoaded) return null
-            val handle = runCatching { nativeOpenStream(sampleRate, channelCount) }.getOrDefault(0L)
+            val handle = runCatching { nativeOpenStream(sampleRate, channelCount, useFloat) }.getOrDefault(0L)
             if (handle == 0L) return null
             val engine = AaudioEngine(
                 handle = handle,
@@ -68,7 +68,7 @@ class AaudioEngine private constructor(
             return engine
         }
 
-        @JvmStatic private external fun nativeOpenStream(sampleRate: Int, channelCount: Int): Long
+        @JvmStatic private external fun nativeOpenStream(sampleRate: Int, channelCount: Int, useFloat: Boolean): Long
         @JvmStatic private external fun nativeCloseStream(handle: Long)
         @JvmStatic private external fun nativeStartStream(handle: Long): Boolean
         @JvmStatic private external fun nativePauseStream(handle: Long): Boolean

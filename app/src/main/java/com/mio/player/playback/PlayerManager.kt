@@ -114,7 +114,12 @@ class PlayerManager(private val ctx: Context) {
          * without re-proving native DSD end to end: float ON also revives
          * the wrapper, which is deleted in v1.1.5.
          */
-        const val ENABLE_AUDIO_FLOAT_OUTPUT = false
+        // v1.1.54 — float output ON: the mixer/BT path now runs
+        // float through AudioFlinger (better resampling/mixing,
+        // no PCM16 truncation grit on quiet passages), and the
+        // AAudio output accepts float too. All processors in the
+        // chain (decimator, Parametric, FFT tap) handle float.
+        const val ENABLE_AUDIO_FLOAT_OUTPUT = true
 
         /**
          * Expected SHA-256 of the libffmpegJNI.so the app was built
@@ -672,6 +677,13 @@ class PlayerManager(private val ctx: Context) {
                 // rate (e.g. 44.1k -> 96k), so re-pick the bit-perfect
                 // attributes for it.
                 updateBitPerfect()
+                // v1.1.54 — Graphic EQ must follow the live session:
+                // if the sink recreated its output without a session
+                // callback reaching us, re-attach the effects here.
+                if (fx.attachedSessionId() != player.audioSessionId) {
+                    fx.attach(player.audioSessionId)
+                    MioLog.event(ctx, "AudioEffects re-attach on transition: ${fx.readbackSummary()}")
+                }
                 // v1.1.39 — the sink may have created a new AAudio /
                 // AudioTrack output for this track; refresh the Hi-Res
                 // status the UI shows. The state is set inside
