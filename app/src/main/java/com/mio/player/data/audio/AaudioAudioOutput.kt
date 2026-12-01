@@ -57,7 +57,7 @@ import java.nio.ByteOrder
 @UnstableApi
 class AaudioAudioOutput(
     private val context: Context,
-    private val engine: AaudioEngine,
+    private var engine: AaudioEngine,
     /** The requested (== actual, enforced by the engine) sample rate. */
     private val sampleRate: Int
 ) : AudioOutput {
@@ -93,10 +93,34 @@ class AaudioAudioOutput(
             // A failed start leaves the stream unstarted: writes fail
             // with INVALID_STATE and getPositionUs() never advances,
             // which is exactly the v1.1.43 symptom (0:00, button ▶).
-            val ok = engine.start()
-            com.mio.player.data.log.MioLog.event(context, "AAudio play: requestStart ok=$ok rate=$sampleRate")
+            var ok = engine.start()
+            if (!ok) {
+                // v1.1.52 — the stream's device may be gone
+                // (headphone/BT disconnect, call route change):
+                // a disconnected AAudio stream never starts again.
+                // Reopen once on the current default device; if
+                // that fails the sink's write error path takes over.
+                val reopened = reopenEngine()
+                if (reopened) ok = engine.start()
+                com.mio.player.data.log.MioLog.event(context, "AAudio play: reopened=$reopened requestStart ok=$ok rate=$sampleRate")
+            } else {
+                com.mio.player.data.log.MioLog.event(context, "AAudio play: requestStart ok=$ok rate=$sampleRate")
+            }
             listeners.forEach { it.onPositionAdvancing(System.currentTimeMillis()) }
         }
+    }
+
+    /** v1.1.52 — close the dead stream and open a fresh one at the
+     *  same rate on the current default device. Resets the position
+     *  base so getPositionUs stays relative to the new stream. */
+    private fun reopenEngine(): Boolean {
+        runCatching { engine.close() }
+        val fresh = AaudioEngine.open(sampleRate, 2) ?: return false
+        engine = fresh
+        baseCaptured = false
+        framesReadAtBase = 0L
+        writeCount = 0L
+        return true
     }
 
     override fun pause() {
@@ -170,8 +194,22 @@ class AaudioAudioOutput(
             // v1.1.44 — log it: a stream of WriteExceptions is the
             // difference between "writes fail" and "writes return 0",
             // and the next user log must show which one it is.
-            com.mio.player.data.log.MioLog.event(context, "AAudio write ERROR: code=$bytesWritten rate=$sampleRate")
-            throw AudioOutput.WriteException(bytesWritten, false)
+            // v1.1.52 — try reopening the stream once (device
+            // disconnect) and retry this buffer; if that fails,
+            // report a RECOVERABLE write exception so the sink
+            // recreates the output instead of killing playback
+            // (the old fatal throw skipped tracks / stuck play).
+            com.mio.player.data.log.MioLog.event(context, "AAudio write ERROR: code=$bytesWritten rate=$sampleRate — reopening")
+            if (volume == 1.0f && reopenEngine() && engine.start()) {
+                started = true
+                stopped = false
+                val retry = engine.write(buffer, buffer.position(), remaining)
+                if (retry >= 0) {
+                    if (retry > 0) buffer.position(buffer.position() + retry)
+                    return retry == remaining
+                }
+            }
+            throw AudioOutput.WriteException(bytesWritten, true)
         }
         if (bytesWritten > 0) {
             // Advance the sink buffer by exactly what was consumed.

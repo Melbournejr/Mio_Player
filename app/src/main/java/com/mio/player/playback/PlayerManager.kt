@@ -323,6 +323,10 @@ class PlayerManager(private val ctx: Context) {
                 }
             )
         )
+        // v1.1.52 — pause cleanly when headphones are unplugged /
+        // Bluetooth disconnects (ACTION_AUDIO_BECOMING_NOISY)
+        // instead of letting the output die mid-stream.
+        .setHandleAudioBecomingNoisy(true)
         .build().apply {
         setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -752,6 +756,32 @@ class PlayerManager(private val ctx: Context) {
                     }
                     return
                 }
+                // v1.1.52 — audio OUTPUT errors (headphone/BT
+                // disconnect, telephony route change) are not bad
+                // files: the output device went away. Recover in
+                // place — prepare + seek to the same position +
+                // play — instead of skipping to the next track.
+                // The old behaviour skipped tracks on disconnect
+                // and left the player in an error state where
+                // play() did nothing until a seek/next.
+                val code = error.errorCode
+                if (code == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                    code == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
+                    code == PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED
+                ) {
+                    consecutiveErrors++
+                    if (consecutiveErrors <= 3) {
+                        val pos = player.currentPosition
+                        val idx = player.currentMediaItemIndex
+                        MioLog.event(ctx, "Audio output error — recovering in place at ${pos}ms (attempt $consecutiveErrors)")
+                        runCatching {
+                            player.prepare()
+                            if (idx >= 0) player.seekTo(idx, pos)
+                            player.play()
+                        }
+                        return
+                    }
+                }
                 skipAfterError()
             }
             private fun skipAfterError() {
@@ -856,7 +886,19 @@ class PlayerManager(private val ctx: Context) {
         if (i < 0) return
         _queue.value = cur.toMutableList().also { it[i] = track }
     }
-    fun play() { ensureServiceStarted(); player.play() }
+    fun play() {
+        ensureServiceStarted()
+        // v1.1.52 — after a fatal error the player sits in
+        // STATE_IDLE and play() alone does nothing; prepare first
+        // so the play button always works (the user previously
+        // had to seek or skip to revive playback).
+        if (player.playerError != null ||
+            (player.playbackState == Player.STATE_IDLE && _queue.value.isNotEmpty())
+        ) {
+            runCatching { player.prepare() }
+        }
+        player.play()
+    }
     fun pause() {
         player.pause()
         // No more PCM reaches the FFT tap while paused: drop to idle
