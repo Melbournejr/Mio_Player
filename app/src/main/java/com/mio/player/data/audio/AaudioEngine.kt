@@ -76,6 +76,7 @@ class AaudioEngine private constructor(
         @JvmStatic private external fun nativeFlushStream(handle: Long): Boolean
         @JvmStatic private external fun nativeWrite(handle: Long, buffer: ByteBuffer, byteOffset: Int, byteLength: Int): Int
         @JvmStatic private external fun nativeGetFramesRead(handle: Long): Long
+        @JvmStatic private external fun nativeGetXRunCount(handle: Long): Int
         @JvmStatic private external fun nativeGetFramesWritten(handle: Long): Long
         @JvmStatic private external fun nativeGetSampleRate(handle: Long): Int
         @JvmStatic private external fun nativeGetSharingMode(handle: Long): Int
@@ -109,6 +110,9 @@ class AaudioEngine private constructor(
 
     /** Frames consumed (played) by the device. Drives getPositionUs. */
     fun framesRead(): Long = if (isOpen) runCatching { nativeGetFramesRead(handle) }.getOrDefault(0L) else 0L
+
+    /** Underrun count reported by the stream (v1.1.53 diagnostics). */
+    fun xRunCount(): Int = if (isOpen) runCatching { nativeGetXRunCount(handle) }.getOrDefault(0) else 0
 
     /** Frames written into the stream. */
     fun framesWritten(): Long = if (isOpen) runCatching { nativeGetFramesWritten(handle) }.getOrDefault(0L) else 0L

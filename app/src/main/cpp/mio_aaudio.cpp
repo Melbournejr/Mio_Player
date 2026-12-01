@@ -53,6 +53,14 @@ Java_com_mio_player_data_audio_AaudioEngine_nativeOpenStream(
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_EXCLUSIVE);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    // v1.1.53 — ask for ~500 ms of buffer capacity. The HAL default
+    // (~200 ms at 96 kHz) leaves Media3's ~100 ms wake-up cadence
+    // little margin: a scheduling hiccup drains the stream and the
+    // listener hears grit/crackle, most obvious on quiet
+    // instrumental passages. Capacity is a request; the HAL clamps.
+    if (sampleRate > 0) {
+        AAudioStreamBuilder_setBufferCapacityInFrames(builder, sampleRate / 2);
+    }
     // NOTE: setUsage / setContentType are API 28+ and this app's minSdk
     // is 26, so they cannot be called here (the NDK rejects them at
     // compile time). The defaults are fine for music playback.
@@ -143,6 +151,14 @@ Java_com_mio_player_data_audio_AaudioEngine_nativeGetFramesRead(
     AAudioStream* stream = toStream(handle);
     if (stream == nullptr) return 0;
     return (jlong)AAudioStream_getFramesRead(stream);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_mio_player_data_audio_AaudioEngine_nativeGetXRunCount(
+    JNIEnv*, jclass, jlong handle) {
+    AAudioStream* stream = toStream(handle);
+    if (stream == nullptr) return 0;
+    return (jint)AAudioStream_getXRunCount(stream);
 }
 
 extern "C" JNIEXPORT jlong JNICALL

@@ -336,6 +336,7 @@ import kotlinx.coroutines.launch
         // did not get.
         val hiResOn by settings.flow(com.mio.player.data.prefs.SettingsStore.KEY_HIRES_AAUDIO, false).collectAsState(initial = false)
         val hiResState by pm.hiResState.collectAsState()
+        val outputDeviceName by pm.outputDeviceName.collectAsState()
         Text("Hi-Res (AAudio, DAC trong máy)", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Text("Bật để nhạc ra đúng tần số gốc của file qua DAC trong máy, không qua bộ trộn 48 kHz. Chỉ EQ Parametric còn tác dụng; EQ Graphic, Bass, Virtualizer, Loudness tạm không áp dụng ở chế độ này. Nếu máy không cho mở luồng exclusive ở tần số đó, app tự về mixer.", color = MioTextSecondary, fontSize = 13.sp)
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -355,6 +356,8 @@ import kotlinx.coroutines.launch
                 "Đã bật — phát một bài để mở luồng AAudio."
         }
         Text(hiResStatus, color = MioTextSecondary, fontSize = 13.sp)
+        // v1.1.53 — connected output device.
+        Text("Thiết bị ra: ${outputDeviceName.ifBlank { "Loa máy" }}", color = MioTextSecondary, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
         val cacheSizeMb = remember {
             val dir = java.io.File(ctx.cacheDir, "dsd-cache")

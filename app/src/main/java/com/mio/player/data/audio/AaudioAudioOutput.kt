@@ -224,7 +224,7 @@ class AaudioAudioOutput(
         // see getPositionUs.)
         writeCount++
         if (writeCount <= 3L || writeCount % 500L == 0L) {
-            com.mio.player.data.log.MioLog.event(context, "AAudio write #$writeCount: bytes=$bytesWritten/$remaining read=${engine.framesRead()} written=${engine.framesWritten()} bufFrames=${engine.bufferSizeInFrames} rate=$sampleRate")
+            com.mio.player.data.log.MioLog.event(context, "AAudio write #$writeCount: bytes=$bytesWritten/$remaining read=${engine.framesRead()} written=${engine.framesWritten()} bufFrames=${engine.bufferSizeInFrames} xrun=${engine.xRunCount()} rate=$sampleRate")
         }
         return bytesWritten == remaining
     }
@@ -385,6 +385,15 @@ class AaudioOutputProvider(
     @Volatile var hiResEnabled: Boolean
 ) : AudioOutputProvider {
 
+    /** v1.1.53 — true while the routed output is Bluetooth.
+     *  AAudio exclusive buys nothing over BT (the BT stack encodes
+     *  LDAC/AAC regardless) and its small MMAP buffer underruns
+     *  audibly on BT routes, so BT always uses the AudioTrack
+     *  mixer path. PlayerManager flips this on device changes. */
+    @Volatile var bluetoothOutput: Boolean = false
+
+    private val aaudioAllowed: Boolean get() = hiResEnabled && !bluetoothOutput
+
     private val delegate = AudioTrackAudioOutputProvider.Builder(context).build()
     private val listeners = mutableSetOf<AudioOutputProvider.Listener>()
 
@@ -421,11 +430,14 @@ class AaudioOutputProvider(
         if (last is AaudioState.Active && newRate > 0 && last.sampleRate != newRate) {
             lastAaudioState = AaudioState.Idle
         }
-        if (!hiResEnabled) {
+        if (!aaudioAllowed) {
             // v1.1.49 — Hi-Res off means no AAudio output can be
             // active; clear any stale Active state from before the
             // toggle so Settings/Now Playing stop claiming AAudio.
-            lastAaudioState = AaudioState.Idle
+            // v1.1.53 — same for Bluetooth output (mixer path).
+            lastAaudioState = if (bluetoothOutput && hiResEnabled)
+                AaudioState.Fallback("Đang ra Bluetooth — phát qua mixer (codec của hệ thống)")
+            else AaudioState.Idle
             return config
         }
         // Force the sink to recreate the output when Hi-Res toggles:
@@ -442,7 +454,7 @@ class AaudioOutputProvider(
 
     @Throws(AudioOutputProvider.InitializationException::class)
     override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
-        if (hiResEnabled && config.encoding == C.ENCODING_PCM_16BIT && config.channelMask == AudioFormat.CHANNEL_OUT_STEREO) {
+        if (aaudioAllowed && config.encoding == C.ENCODING_PCM_16BIT && config.channelMask == AudioFormat.CHANNEL_OUT_STEREO) {
             val engine = AaudioEngine.open(config.sampleRate, 2)
             if (engine != null) {
                 lastAaudioState = AaudioState.Active(engine.sampleRate, engine.isExclusive, engine.isLowLatency)
@@ -456,9 +468,11 @@ class AaudioOutputProvider(
                 "AAudio không mở được ${config.sampleRate} Hz exclusive trên máy này — đã về mixer"
             )
             com.mio.player.data.log.MioLog.event(context, "AAudio FALLBACK: open failed for ${config.sampleRate} Hz (exclusive refused or rate unsupported) — using mixer")
-        } else if (hiResEnabled) {
+        } else if (aaudioAllowed) {
             lastAaudioState = AaudioState.Fallback("Định dạng không phải PCM 16-bit stereo — đã về mixer")
             com.mio.player.data.log.MioLog.event(context, "AAudio FALLBACK: format not PCM16 stereo (encoding=${config.encoding}) — using mixer")
+        } else if (bluetoothOutput && hiResEnabled) {
+            lastAaudioState = AaudioState.Fallback("Đang ra Bluetooth — phát qua mixer (codec của hệ thống)")
         } else {
             lastAaudioState = AaudioState.Idle
         }

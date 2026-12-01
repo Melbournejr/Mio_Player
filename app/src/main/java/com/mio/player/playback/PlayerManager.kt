@@ -370,6 +370,46 @@ class PlayerManager(private val ctx: Context) {
      *  the Hi-Res toggle; the provider sets lastAaudioState inside
      *  getAudioOutput, which runs on the sink's thread. */
     val hiResState: StateFlow<AaudioOutputProvider.AaudioState> = _aaudioStateFlow.asStateFlow()
+    /** v1.1.53 — name of the external output device in use
+     *  (Bluetooth / wired / USB), empty for the phone speaker.
+     *  Shown on Now Playing and in Sound settings. */
+    private val _outputDeviceName = MutableStateFlow("")
+    val outputDeviceName: StateFlow<String> = _outputDeviceName.asStateFlow()
+
+    /** Recompute the routed output device; flips the provider's
+     *  Bluetooth flag and restarts playback in place when the
+     *  BT/non-BT route changes under Hi-Res so the sink rebuilds
+     *  the right output (AAudio vs mixer). */
+    fun refreshOutputDevice(restartIfRouteChanged: Boolean = true) {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
+        val bt = outputs.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        val wired = outputs.firstOrNull {
+            it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE
+        }
+        val device = bt ?: wired
+        _outputDeviceName.value = device?.productName?.toString()?.takeIf { it.isNotBlank() } ?: ""
+        val isBt = bt != null
+        if (aaudioProvider.bluetoothOutput != isBt) {
+            aaudioProvider.bluetoothOutput = isBt
+            MioLog.event(ctx, "Output device: ${_outputDeviceName.value.ifBlank { "speaker" }} bluetooth=$isBt")
+            if (restartIfRouteChanged && hiResAaudioEnabled && currentTrack != null &&
+                player.playbackState != Player.STATE_IDLE
+            ) {
+                val wasPlaying = player.isPlaying
+                val pos = player.currentPosition
+                val idx = player.currentMediaItemIndex
+                if (idx >= 0) {
+                    player.stop(); player.prepare(); player.seekTo(idx, pos)
+                    if (wasPlaying) player.play()
+                }
+            }
+            refreshHiResState()
+        }
+    }
     var hiResAaudioEnabled: Boolean = false
     /** Refresh [hiResState] from the provider's last reported state. */
     fun refreshHiResState() {
@@ -511,12 +551,15 @@ class PlayerManager(private val ctx: Context) {
         }
         try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            refreshOutputDevice(restartIfRouteChanged = false)
             am.registerAudioDeviceCallback(object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<android.media.AudioDeviceInfo>) {
                     if (addedDevices.any { it.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE || it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET }) updateBitPerfect()
+                    refreshOutputDevice()
                 }
                 override fun onAudioDevicesRemoved(removedDevices: Array<android.media.AudioDeviceInfo>) {
                     if (removedDevices.any { it.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE || it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET }) updateBitPerfect()
+                    refreshOutputDevice()
                 }
             }, android.os.Handler(android.os.Looper.getMainLooper()))
         } catch (e: Exception) { android.util.Log.w("MioBitPerfect", "registerAudioDeviceCallback failed", e) }

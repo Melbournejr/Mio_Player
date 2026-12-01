@@ -105,6 +105,7 @@ import kotlinx.coroutines.delay
     val bpState by vm.pm.bitPerfectState.collectAsState()
     // v1.1.39 — Hi-Res AAudio state (Active / Fallback / Idle).
     val hiResState by vm.pm.hiResState.collectAsState()
+    val outputDeviceName by vm.pm.outputDeviceName.collectAsState()
     val levels by vm.pm.waveform.levels.collectAsState()
     val pcmFrame by vm.pm.waveform.pcmFrame.collectAsState()
     val shuffleOn by vm.pm.shuffleEnabled.collectAsState()
@@ -391,6 +392,10 @@ import kotlinx.coroutines.delay
             Text(formatText, color = MioCyan, fontSize = 12.sp, maxLines = 1)
             if (stateText.isNotEmpty() && stateText != formatText) {
                 Text(" · $stateText", color = MioTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            // v1.1.53 — connected output device (Bluetooth/wired/USB).
+            if (outputDeviceName.isNotBlank()) {
+                Text(" · $outputDeviceName", color = MioTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (converting) {
