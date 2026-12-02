@@ -19,11 +19,21 @@ class AudioEffectsManager {
     var parametricBands: List<ParametricBand> = ParametricEqDefaults.bands()
     private var parametricProcessor: ParametricEqAudioProcessor? = null
     fun bindParametricProcessor(p: ParametricEqAudioProcessor) { parametricProcessor = p; pushParametric() }
+    private var bitPerfectBypass = false
     private fun pushParametric() {
+        // v1.1.56 — Graphic EQ now runs through the in-app biquad
+        // processor too (fixed frequencies, Q 1.41), not the
+        // Android Equalizer effect: on the user's device the
+        // system effect never audibly applied (all bands at
+        // -15 dB changed nothing), while the processor path is
+        // proven audible. Graphic therefore also works under
+        // AAudio, like Parametric.
+        val bands = if (eqMode == "parametric") parametricBands.map { it.copy() }
+            else ParametricEqDefaults.bandsFromGains(currentBands)
         parametricProcessor?.config = ParametricEqConfig(
-            bands = parametricBands.map { it.copy() },
+            bands = bands,
             preampDb = preampDb,
-            enabled = eqMode == "parametric"
+            enabled = !bitPerfectBypass
         )
     }
     /** Apply whichever EQ mode is active (plus nothing else — bass /
@@ -48,19 +58,16 @@ class AudioEffectsManager {
             } catch (ex: Exception) { Log.w("MioFx", "flatten graphic EQ failed", ex) }
             pushParametric()
         } else {
-            pushParametric() // enabled=false -> clean passthrough
+            // v1.1.56 — Graphic runs in the biquad processor (see
+            // pushParametric); keep the Android Equalizer flat so
+            // it can never double-apply.
             try {
                 if (e != null) {
-                    val n = minOf(currentBands.size, e.numberOfBands.toInt())
-                    // v1.1.48 — automatic headroom: subtract the largest
-                    // positive band boost from every written level so a
-                    // boosted preset keeps its shape without pushing
-                    // peaks into clipping. The user's preamp still
-                    // applies on top of this safety offset.
-                    val headroomDb = currentBands.maxOrNull()?.coerceAtLeast(0f) ?: 0f
-                    for (i in 0 until n) e.setBandLevel(i.toShort(), ((currentBands[i] + preampDb - headroomDb).coerceIn(-15f, 15f) * 100).toInt().toShort())
+                    val n = e.numberOfBands.toInt()
+                    for (i in 0 until n) e.setBandLevel(i.toShort(), 0)
                 }
-            } catch (ex: Exception) { Log.w("MioFx", "applyBands failed", ex) }
+            } catch (ex: Exception) { Log.w("MioFx", "flatten graphic EQ failed", ex) }
+            pushParametric()
         }
     }
     /** Startup restore: set both representations exactly as stored,
@@ -172,6 +179,7 @@ class AudioEffectsManager {
      *  levels, it does not re-enable the effect, so restore must
      *  re-enable it explicitly. */
     fun setBitPerfectBypass(bypass: Boolean) {
+        bitPerfectBypass = bypass
         if (bypass) {
             pushParametricBypass()
             listOf(eq, bass, virt, loud).forEach { try { it?.enabled = false } catch (_: Exception) {} }

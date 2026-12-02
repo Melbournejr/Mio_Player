@@ -338,7 +338,7 @@ import kotlinx.coroutines.launch
         val hiResState by pm.hiResState.collectAsState()
         val outputDeviceName by pm.outputDeviceName.collectAsState()
         Text("Hi-Res (AAudio, DAC trong máy)", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text("Bật để nhạc ra đúng tần số gốc của file qua DAC trong máy, không qua bộ trộn 48 kHz. Chỉ EQ Parametric còn tác dụng; EQ Graphic, Bass, Virtualizer, Loudness tạm không áp dụng ở chế độ này. Nếu máy không cho mở luồng exclusive ở tần số đó, app tự về mixer.", color = MioTextSecondary, fontSize = 13.sp)
+        Text("Bật để nhạc ra đúng tần số gốc của file qua DAC trong máy, không qua bộ trộn 48 kHz. EQ Graphic và Parametric còn tác dụng; Bass, Virtualizer, Loudness tạm không áp dụng ở chế độ này. Nếu máy không cho mở luồng exclusive ở tần số đó, app tự về mixer.", color = MioTextSecondary, fontSize = 13.sp)
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (hiResOn) "Đang bật" else "Đang tắt", color = MioText, modifier = Modifier.weight(1f))
             androidx.compose.material3.Switch(

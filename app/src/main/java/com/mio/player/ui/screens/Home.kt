@@ -44,7 +44,20 @@ import com.mio.player.ui.viewmodel.PlayerViewModel
     // portrait margin leaves content stretched edge to edge on a wide
     // screen — the shared screenHorizontalPadding() widens it to 48 dp.
     LazyColumn(Modifier.fillMaxSize().background(MioBg).padding(horizontal = screenHorizontalPadding())) {
-        item { Spacer(Modifier.height(16.dp)); Text("Good evening", color = MioText, fontSize = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold); Text("${tracks.size} songs in your library", color = MioTextSecondary, fontSize = 13.sp) }
+        item {
+            Spacer(Modifier.height(16.dp))
+            // v1.1.56 — greeting follows the local clock (it was
+            // hardcoded "Good evening" at 07:22).
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val greeting = when (hour) {
+                in 5..11 -> "Good morning"
+                in 12..17 -> "Good afternoon"
+                in 18..22 -> "Good evening"
+                else -> "Good night"
+            }
+            Text(greeting, color = MioText, fontSize = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Text("${tracks.size} songs in your library", color = MioTextSecondary, fontSize = 13.sp)
+        }
         if (featured != null) {
             item {
                 SectionTitle("Featured")

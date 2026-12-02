@@ -88,7 +88,11 @@ import kotlin.math.pow
     val bitPerfectState by pm.bitPerfectState.collectAsState()
     val aaudioActive = hiResState is com.mio.player.data.audio.AaudioOutputProvider.AaudioState.Active
     val bitPerfectActive = bitPerfectState.active
-    val graphicEnabled = !aaudioActive && !bitPerfectActive
+    // v1.1.56 — Graphic EQ runs in the in-app biquad processor,
+    // so it works under AAudio too; only the Android-effect
+    // controls (Bass/Virtualizer/Loudness) stay locked there.
+    val graphicEnabled = !bitPerfectActive
+    val effectsEnabled = !aaudioActive && !bitPerfectActive
     val parametricEnabled = !bitPerfectActive
     fun formatFreq(hz: Float): String = if (hz >= 1000f) String.format(Locale.US, "%.1f kHz", hz / 1000f) else "${hz.toInt()} Hz"
     /** Log-scale frequency slider: 0..1 maps to 20 Hz..20 kHz. */
@@ -270,7 +274,7 @@ import kotlin.math.pow
         // --- Chế độ EQ (v1.1.32) ---
         item {
             SectionTitle("Chế độ EQ")
-            Text("Graphic: 10 dải cố định như trước, qua Android Equalizer. Parametric: chỉnh tần số, loại dải và Q cho từng band, qua bộ lọc biquad trong ExoPlayer — chỉ 1 chế độ chạy tại 1 thời điểm.", color = MioTextSecondary, fontSize = 12.sp)
+            Text("Graphic: 10 dải cố định, qua bộ lọc biquad trong app. Parametric: chỉnh tần số, loại dải và Q cho từng band — chỉ 1 chế độ chạy tại 1 thời điểm.", color = MioTextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = eqMode == "graphic", enabled = graphicEnabled || eqMode == "graphic", onClick = { if (eqMode != "graphic") switchMode("graphic") })
@@ -283,7 +287,7 @@ import kotlin.math.pow
                 Text("Bit-perfect USB đang chạy — toàn bộ EQ tạm khóa vì tín hiệu phải nguyên bản. Tắt Bit-perfect hoặc rút USB DAC để chỉnh EQ.", color = MioTextSecondary, fontSize = 12.sp)
             } else if (aaudioActive) {
                 Spacer(Modifier.height(8.dp))
-                Text("AAudio (Hi-Res) đang chạy — Graphic, Bass, Virtualizer và Loudness không áp dụng ở chế độ này nên đã khóa. Parametric vẫn chỉnh được; tắt Hi-Res để dùng Graphic.", color = MioTextSecondary, fontSize = 12.sp)
+                Text("AAudio (Hi-Res) đang chạy — Bass, Virtualizer và Loudness không áp dụng ở chế độ này nên đã khóa. Graphic và Parametric vẫn chỉnh được.", color = MioTextSecondary, fontSize = 12.sp)
             }
         }
         // --- Dải tần ---
@@ -365,9 +369,9 @@ import kotlin.math.pow
         // --- Hiệu ứng ---
         item {
             SectionTitle("Hiệu ứng")
-            Text("Bass Boost", color = MioText); ThinSlider(value = bass, enabled = graphicEnabled, onValueChange = { bass = it; applyAndSave() })
-            Text("Virtualizer / 3D", color = MioText); ThinSlider(value = virt, enabled = graphicEnabled, onValueChange = { virt = it; applyAndSave() })
-            Text("Loudness", color = MioText); ThinSlider(value = loud, enabled = graphicEnabled, onValueChange = { loud = it; applyAndSave() })
+            Text("Bass Boost", color = MioText); ThinSlider(value = bass, enabled = effectsEnabled, onValueChange = { bass = it; applyAndSave() })
+            Text("Virtualizer / 3D", color = MioText); ThinSlider(value = virt, enabled = effectsEnabled, onValueChange = { virt = it; applyAndSave() })
+            Text("Loudness", color = MioText); ThinSlider(value = loud, enabled = effectsEnabled, onValueChange = { loud = it; applyAndSave() })
             Text("Balance (L — R)", color = MioText); ThinSlider(value = balance, onValueChange = { balance = it; applyAndSave() }, valueRange = -1f..1f)
         }
         // --- Chỉnh âm tai nghe (separate from genre presets) ---
