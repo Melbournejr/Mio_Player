@@ -1,6 +1,7 @@
 package com.mio.player.ui.screens
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -41,7 +44,10 @@ import com.mio.player.ui.navigation.Routes
 import com.mio.player.ui.theme.*
 import com.mio.player.ui.viewmodel.LibraryViewModel
 import com.mio.player.ui.viewmodel.PlayerViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 /**
  * v1.1.4 (Fixes 4/5/6/7) — Now Playing vs the design spec (PDF p.4:
  * "Bìa lớn, sóng, tiến trình, Play / Next"):
@@ -635,6 +641,8 @@ import kotlinx.coroutines.delay
                 // so the user can see what the phone is actually doing.
                 if (outputLabel != null) TrackInfoRow("Đầu ra", outputLabel)
                 TrackInfoRow("Đường dẫn", track.path)
+                // v1.1.57 — whole-song spectrogram check.
+                SpectrogramSection(track)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Đóng", color = MioCyan) } }
@@ -645,5 +653,64 @@ import kotlinx.coroutines.delay
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text(label, color = MioTextSecondary, fontSize = 12.sp)
         Text(value, color = MioText, fontSize = 14.sp)
+    }
+}
+
+/** v1.1.57 — "Kiểm tra quang phổ": scans the whole file once,
+ *  shows the spectrogram + cutoff verdict, caches the result. */
+@Composable private fun SpectrogramSection(track: Track) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var result by remember(track.id) {
+        mutableStateOf(com.mio.player.data.audio.SpectrogramCheck.cached(ctx, track))
+    }
+    var progress by remember(track.id) { mutableStateOf<Int?>(null) }
+    var failed by remember(track.id) { mutableStateOf(false) }
+    Spacer(Modifier.height(10.dp))
+    Text("Quang phổ bài hát", color = MioTextSecondary, fontSize = 12.sp)
+    val current = result
+    if (current != null) {
+        val bmp = remember(current.imageFile.absolutePath) {
+            runCatching { android.graphics.BitmapFactory.decodeFile(current.imageFile.absolutePath) }.getOrNull()
+        }
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Quang phổ bài hát",
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            )
+        }
+        Text(current.verdict, color = MioText, fontSize = 13.sp)
+        Text(
+            "Trục ngang: thời gian · trục dọc: tần số (dưới trầm, trên cao) · càng sáng càng to.",
+            color = MioTextSecondary, fontSize = 12.sp
+        )
+    } else if (progress != null) {
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { (progress ?: 0) / 100f },
+            color = MioCyan,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text("Đang quét toàn bộ bài… ${progress ?: 0}%", color = MioTextSecondary, fontSize = 12.sp)
+    } else {
+        TextButton(onClick = {
+            failed = false
+            progress = 0
+            scope.launch {
+                val r = withContext(Dispatchers.IO) {
+                    com.mio.player.data.audio.SpectrogramCheck.analyze(ctx, track) { p ->
+                        scope.launch(Dispatchers.Main) { progress = p }
+                    }
+                }
+                result = r
+                failed = r == null
+                progress = null
+            }
+        }) { Text("Kiểm tra quang phổ", color = MioCyan) }
+        if (failed) {
+            Text("Không quét được file này. Thử lại sau hoặc kiểm tra file có phát được không.", color = MioTextSecondary, fontSize = 12.sp)
+        }
     }
 }
