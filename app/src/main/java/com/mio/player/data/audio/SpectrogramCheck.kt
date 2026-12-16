@@ -14,7 +14,9 @@ import com.mio.player.data.model.AudioFormat
 import com.mio.player.data.model.Track
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.max
@@ -22,30 +24,30 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 /**
- * v1.1.57 — whole-song spectrogram check ("kiểm tra quang phổ").
+ * Whole-song audio analysis ("phân tích âm thanh"), Poweramp-style.
  *
- * Decodes the file once (MediaCodec for PCM formats, FFmpegKit for
- * DSD), runs an STFT while decoding, renders a spectrogram bitmap
- * (time x log-frequency, inferno colours) and estimates the real
- * spectral cutoff from the average spectrum, so a fake lossless /
- * upconverted file shows its cliff (e.g. hard cut at ~16 kHz).
- * Results are cached in cacheDir/spectrogram.
+ * v1.1.57: spectrogram + cutoff verdict at 44.1 kHz.
+ * v1.1.58: native-rate scan (DSD decoded at 176.4 kHz so the
+ * spectrogram shows the ultrasonic noise shelf, hi-res PCM kept at
+ * its own rate), 96 log bands, and a measurement table: peak /
+ * true peak, RMS, DR, integrated LUFS (K-weighted, gated),
+ * channel balance + correlation, side/mid, band energies,
+ * head/tail silence, DC offset and a suggested gain.
+ * Results are cached in cacheDir/spectrogram (v2 keys).
  */
 object SpectrogramCheck {
     private const val TAG = "MioSpectrogram"
-    private const val FFT_SIZE = 4096
-    private const val HOP = 1024
-    private const val BANDS = 72
+    private const val BANDS = 96
     private const val TARGET_COLUMNS = 720
     private const val F_MIN = 30.0
-    private const val F_MAX = 20000.0
 
-    data class Result(val imageFile: File, val verdict: String, val cutoffHz: Int)
+    data class Result(val imageFile: File, val verdict: String, val cutoffHz: Int, val metrics: List<Pair<String, String>>)
 
     private fun cacheDir(context: Context) = File(context.cacheDir, "spectrogram").apply { mkdirs() }
-    private fun key(track: Track) = "${track.id}-${track.durationMs}"
+    private fun key(track: Track) = "v2-${track.id}-${track.durationMs}"
 
     fun cached(context: Context, track: Track): Result? {
         val dir = cacheDir(context)
@@ -54,7 +56,12 @@ object SpectrogramCheck {
         if (!img.exists() || !txt.exists()) return null
         val lines = runCatching { txt.readLines() }.getOrNull() ?: return null
         if (lines.size < 2) return null
-        return Result(img, lines.drop(1).joinToString("\n"), lines[0].toIntOrNull() ?: 0)
+        val verdict = lines[1]
+        val metrics = lines.drop(2).mapNotNull {
+            val i = it.indexOf('\t')
+            if (i <= 0) null else it.substring(0, i) to it.substring(i + 1)
+        }
+        return Result(img, verdict, lines[0].toIntOrNull() ?: 0, metrics)
     }
 
     /** Blocking; call on IO. [onProgress] receives 0..100. */
@@ -71,20 +78,30 @@ object SpectrogramCheck {
         if (!ok || analyzer.columns == 0) return null
         onProgress(98)
         val cutoff = analyzer.cutoffHz()
-        val verdict = verdictText(track, cutoff)
+        val verdict = verdictText(track, cutoff, analyzer)
+        val metrics = analyzer.metrics(track, cutoff)
         val dir = cacheDir(context)
         val img = File(dir, "${key(track)}.png")
         val bmp = analyzer.render(track)
         FileOutputStream(img).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        File(dir, "${key(track)}.txt").writeText("$cutoff\n$verdict")
+        File(dir, "${key(track)}.txt").writeText(
+            buildString {
+                appendLine(cutoff)
+                appendLine(verdict)
+                metrics.forEach { appendLine("${it.first}\t${it.second}") }
+            }
+        )
         onProgress(100)
-        return Result(img, verdict, cutoff)
+        return Result(img, verdict, cutoff, metrics)
     }
 
-    private fun verdictText(track: Track, cutoffHz: Int): String {
-        val khz = String.format(java.util.Locale.US, "%.1f", cutoffHz / 1000.0)
-        val base = "Phổ thật kéo tới khoảng $khz kHz."
+    private fun verdictText(track: Track, cutoffHz: Int, analyzer: Analyzer): String {
+        val khz = String.format(Locale.US, "%.1f", cutoffHz / 1000.0)
+        val base = "Phổ nhạc thật kéo tới khoảng $khz kHz."
+        val ultra = analyzer.bandEnergyDb(20000.0, Double.MAX_VALUE)
         return when {
+            track.format == AudioFormat.DSD && ultra > -12 ->
+                "$base Trên 20 kHz chủ yếu là nhiễu siêu âm đặc trưng DSD (${fmt(ultra)} dB), không phải chi tiết nhạc — nguồn gốc nhiều khả năng là PCM 44,1/48 kHz chuyển sang DSD."
             cutoffHz >= 19000 -> "$base Không thấy vách cắt sớm — file giữ được dải cao đầy đủ, không giống hàng upconvert từ MP3 thấp."
             cutoffHz >= 17000 -> "$base Dải cao bị cắt nhẹ ở vùng này, thường gặp ở MP3 256–320 kbps hoặc master gốc vốn ít treble."
             track.format == AudioFormat.MP3 && track.bitrateKbps in 1..160 ->
@@ -92,6 +109,9 @@ object SpectrogramCheck {
             else -> "$base Vách cắt sớm kiểu này là dấu hiệu file nguồn bị nén mất dữ liệu (MP3 thấp) rồi đóng gói lại — nghi upconvert."
         }
     }
+
+    internal fun fmt(v: Double, digits: Int = 1): String =
+        String.format(Locale.US, "%.${digits}f", v).replace('.', ',')
 
     // ---------- decoding ----------
 
@@ -168,83 +188,159 @@ object SpectrogramCheck {
 
     private fun decodeWithFfmpeg(context: Context, track: Track, analyzer: Analyzer, onProgress: (Int) -> Unit): Boolean {
         val dir = cacheDir(context)
-        var inputFile: File? = null
         var copiedInput: File? = null
-        val raw = File(dir, "tmp-${key(track)}.f32")
         try {
             val direct = File(track.path)
-            inputFile = if (direct.exists() && direct.canRead()) direct else {
+            val inputFile = if (direct.exists() && direct.canRead()) direct else {
                 copiedInput = File(dir, "tmp-input-${key(track)}")
                 context.contentResolver.openInputStream(track.uri)?.use { input ->
                     FileOutputStream(copiedInput).use { input.copyTo(it) }
                 } ?: return false
                 copiedInput
             }
-            // Decode to mono float32 at 44.1 kHz: enough to see the
-            // audible-band cutoff, small temp file, deleted after.
-            val cmd = "-y -i \"${inputFile.absolutePath}\" -vn -ac 1 -ar 44100 -f f32le \"${raw.absolutePath}\""
-            val session = FFmpegKit.execute(cmd)
-            if (!ReturnCode.isSuccess(session.returnCode) || !raw.exists() || raw.length() < 4096) return false
-            analyzer.setSampleRate(44100)
-            raw.inputStream().buffered().use { stream ->
-                val bytes = ByteArray(64 * 1024)
-                val total = raw.length().coerceAtLeast(1)
-                var readTotal = 0L
-                while (true) {
-                    val n = stream.read(bytes)
-                    if (n < 0) break
-                    analyzer.feedFloatBytes(bytes, n)
-                    readTotal += n
-                    onProgress((readTotal * 95 / total).toInt().coerceIn(0, 95))
+            // Native-ish analysis rate: DSD at 176.4 kHz (spectrogram
+            // to ~88 kHz, shows the ultrasonic noise shelf), hi-res
+            // PCM at its own rate capped at 192 kHz, else 44.1 kHz.
+            val targetRate = when {
+                track.format == AudioFormat.DSD -> 176400
+                track.sampleRateHz > 48000 -> min(track.sampleRateHz, 192000)
+                else -> 44100
+            }
+            analyzer.setSampleRate(targetRate)
+            // Decode in 20 s chunks so the temp file stays small
+            // (stereo f32 at 176.4 kHz would be ~420 MB whole-song).
+            val chunkSec = 20
+            val totalSec = max(1, (track.durationMs / 1000).toInt())
+            var startSec = 0
+            var any = false
+            while (startSec < totalSec) {
+                val raw = File(dir, "tmp-chunk.f32")
+                val cmd = "-y -ss $startSec -t $chunkSec -i \"${inputFile.absolutePath}\" -vn -ac 2 -ar $targetRate -f f32le \"${raw.absolutePath}\""
+                val session = FFmpegKit.execute(cmd)
+                if (ReturnCode.isSuccess(session.returnCode) && raw.exists() && raw.length() >= 4096) {
+                    any = true
+                    raw.inputStream().buffered().use { stream ->
+                        val bytes = ByteArray(256 * 1024)
+                        while (true) {
+                            val n = stream.read(bytes)
+                            if (n < 0) break
+                            analyzer.feedFloatStereoBytes(bytes, n)
+                        }
+                    }
                 }
+                raw.delete()
+                startSec += chunkSec
+                onProgress((startSec * 95 / totalSec).coerceIn(0, 95))
             }
             analyzer.finish()
-            return analyzer.columns > 0
+            return any && analyzer.columns > 0
         } catch (e: Exception) {
             Log.w(TAG, "FFmpeg decode failed", e)
             return false
         } finally {
-            raw.delete(); copiedInput?.delete()
+            copiedInput?.delete()
         }
     }
 
-    // ---------- STFT analysis ----------
+    // ---------- analysis ----------
 
     private class Analyzer(durationMs: Long) {
         private var sampleRate = 44100
-        private var decimate = 1
-        private val ring = FloatArray(FFT_SIZE)
+        private var fftSize = 4096
+        private var hop = 1024
+        private var fMax = 20000.0
+        private var ring = FloatArray(4096)
         private var ringPos = 0
         private var sinceHop = 0
-        private var sampleCounter = 0L
-        private val window = FloatArray(FFT_SIZE) { (0.5 - 0.5 * cos(2 * PI * it / (FFT_SIZE - 1))).toFloat() }
-        private val re = FloatArray(FFT_SIZE)
-        private val im = FloatArray(FFT_SIZE)
-        private val bandEdges = DoubleArray(BANDS + 1) { F_MIN * (F_MAX / F_MIN).pow(it.toDouble() / BANDS) }
-        // columns of band levels in dB (max-pooled groups of frames)
+        private var window = FloatArray(4096)
+        private var re = FloatArray(4096)
+        private var im = FloatArray(4096)
         private val columnData = ArrayList<FloatArray>()
         private var groupAcc = FloatArray(BANDS) { -120f }
         private var groupCount = 0
-        private val groupSize: Int
-        private val avgPower = DoubleArray(FFT_SIZE / 2)
+        private var groupSize = 1
+        private var avgPower = DoubleArray(2048)
         private var avgFrames = 0L
+        private val durationSec = max(1.0, durationMs / 1000.0)
         val columns: Int get() = columnData.size
 
-        init {
-            val estFrames = if (durationMs > 0) (durationMs / 1000.0 * 44100 / HOP).toInt() else TARGET_COLUMNS
-            groupSize = max(1, estFrames / TARGET_COLUMNS)
-        }
+        // stereo statistics
+        private var frames = 0L
+        private var sumL = 0.0; private var sumR = 0.0
+        private var sumL2 = 0.0; private var sumR2 = 0.0; private var sumLR = 0.0
+        private var peakL = 0.0; private var peakR = 0.0
+        private var peakAtSec = 0.0
+        private var truePeak = 0.0
+        private var prevL = FloatArray(3); private var prevR = FloatArray(3)
+        // 100 ms block RMS for silence + DR + LUFS gating
+        private val blockRms = ArrayList<Double>()
+        private var blockAcc = 0.0; private var blockCount = 0
+        private val lufsBlocks = ArrayList<Double>()
+        private var lufsAcc = 0.0; private var lufsCount = 0
+        private var kShelfL = Biquad(); private var kShelfR = Biquad()
+        private var kHpL = Biquad(); private var kHpR = Biquad()
 
         fun setSampleRate(sr: Int) {
             sampleRate = sr
-            decimate = max(1, sr / 44100)
+            fftSize = when {
+                sr >= 160000 -> 16384
+                sr >= 80000 -> 8192
+                else -> 4096
+            }
+            hop = fftSize / 4
+            fMax = min(200000.0, sr / 2.0 * 0.96)
+            ring = FloatArray(fftSize); ringPos = 0; sinceHop = 0
+            window = FloatArray(fftSize) { (0.5 - 0.5 * cos(2 * PI * it / (fftSize - 1))).toFloat() }
+            re = FloatArray(fftSize); im = FloatArray(fftSize)
+            avgPower = DoubleArray(fftSize / 2)
+            val estFrames = (durationSec * sr / hop).toInt()
+            groupSize = max(1, estFrames / TARGET_COLUMNS)
+            // K-weighting (ITU-R BS.1770): high shelf + high pass.
+            kShelfL = Biquad.shelf(sr); kShelfR = Biquad.shelf(sr)
+            kHpL = Biquad.highPass(sr); kHpR = Biquad.highPass(sr)
         }
 
-        private fun feedSample(s: Float) {
-            if (decimate > 1 && (sampleCounter++ % decimate) != 0L) return
-            ring[ringPos] = s
-            ringPos = (ringPos + 1) % FFT_SIZE
-            if (++sinceHop >= HOP) { sinceHop = 0; processFrame() }
+        private fun feedFrame(l: Float, r: Float) {
+            frames++
+            sumL += l; sumR += r
+            sumL2 += l.toDouble() * l; sumR2 += r.toDouble() * r; sumLR += l.toDouble() * r
+            val al = abs(l.toDouble()); val ar = abs(r.toDouble())
+            if (al > peakL) peakL = al
+            if (ar > peakR) peakR = ar
+            if (max(al, ar) >= max(peakL, peakR)) peakAtSec = frames.toDouble() / sampleRate
+            truePeak = max(truePeak, interpPeak(prevL, l))
+            truePeak = max(truePeak, interpPeak(prevR, r))
+            prevL = floatArrayOf(prevL[1], prevL[2], l)
+            prevR = floatArrayOf(prevR[1], prevR[2], r)
+            // blocks
+            blockAcc += (l.toDouble() * l + r.toDouble() * r) / 2
+            if (++blockCount >= sampleRate / 10) {
+                blockRms.add(sqrt(blockAcc / blockCount)); blockAcc = 0.0; blockCount = 0
+            }
+            val kl = kHpL.process(kShelfL.process(l.toDouble()))
+            val kr = kHpR.process(kShelfR.process(r.toDouble()))
+            lufsAcc += kl * kl + kr * kr
+            if (++lufsCount >= sampleRate * 2 / 5) { // 400 ms blocks
+                lufsBlocks.add(lufsAcc / lufsCount); lufsAcc = 0.0; lufsCount = 0
+            }
+            // STFT on mono mix
+            ring[ringPos] = (l + r) / 2f
+            ringPos = (ringPos + 1) % fftSize
+            if (++sinceHop >= hop) { sinceHop = 0; processFrame() }
+        }
+
+        private fun interpPeak(prev: FloatArray, cur: Float): Double {
+            // Catmull-Rom 4x oversampling approximation of true peak.
+            val p0 = prev[0].toDouble(); val p1 = prev[1].toDouble()
+            val p2 = prev[2].toDouble(); val p3 = cur.toDouble()
+            var m = abs(p2)
+            for (i in 1..3) {
+                val t = i / 4.0
+                val v = 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t +
+                    (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t)
+                m = max(m, abs(v))
+            }
+            return m
         }
 
         fun feedPcm(buf: java.nio.ByteBuffer, channels: Int, encoding: Int) {
@@ -253,47 +349,53 @@ object SpectrogramCheck {
                 android.media.AudioFormat.ENCODING_PCM_FLOAT -> {
                     val fb = buf.asFloatBuffer()
                     while (fb.remaining() >= channels) {
-                        var sum = 0f; repeat(channels) { sum += fb.get() }
-                        feedSample(sum / channels)
+                        val l = fb.get(); val r = if (channels > 1) fb.get() else l
+                        repeat(channels - 2) { fb.get() }
+                        feedFrame(l, r)
                     }
                 }
                 android.media.AudioFormat.ENCODING_PCM_32BIT -> {
                     val ib = buf.asIntBuffer()
                     while (ib.remaining() >= channels) {
-                        var sum = 0.0; repeat(channels) { sum += ib.get() / 2147483648.0 }
-                        feedSample((sum / channels).toFloat())
+                        val l = ib.get() / 2147483648f
+                        val r = if (channels > 1) ib.get() / 2147483648f else l
+                        repeat(channels - 2) { ib.get() }
+                        feedFrame(l, r)
                     }
                 }
-                else -> { // PCM 16-bit (default)
+                else -> {
                     val sb = buf.asShortBuffer()
                     while (sb.remaining() >= channels) {
-                        var sum = 0f; repeat(channels) { sum += sb.get() / 32768f }
-                        feedSample(sum / channels)
+                        val l = sb.get() / 32768f
+                        val r = if (channels > 1) sb.get() / 32768f else l
+                        repeat(channels - 2) { sb.get() }
+                        feedFrame(l, r)
                     }
                 }
             }
         }
 
-        fun feedFloatBytes(bytes: ByteArray, length: Int) {
-            val buf = java.nio.ByteBuffer.wrap(bytes, 0, length).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-            while (buf.hasRemaining()) feedSample(buf.get())
+        fun feedFloatStereoBytes(bytes: ByteArray, length: Int) {
+            val buf = java.nio.ByteBuffer.wrap(bytes, 0, length)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            while (buf.remaining() >= 2) feedFrame(buf.get(), buf.get())
         }
 
         private fun processFrame() {
-            for (i in 0 until FFT_SIZE) {
-                re[i] = ring[(ringPos + i) % FFT_SIZE] * window[i]
+            for (i in 0 until fftSize) {
+                re[i] = ring[(ringPos + i) % fftSize] * window[i]
                 im[i] = 0f
             }
             fft(re, im)
-            val effRate = sampleRate.toDouble() / decimate
-            val binHz = effRate / FFT_SIZE
+            val binHz = sampleRate.toDouble() / fftSize
             val bandMax = FloatArray(BANDS) { -120f }
-            for (bin in 1 until FFT_SIZE / 2) {
+            val logRange = log10(fMax / F_MIN)
+            for (bin in 1 until fftSize / 2) {
                 val power = (re[bin] * re[bin] + im[bin] * im[bin]).toDouble()
                 avgPower[bin] += power
                 val freq = bin * binHz
-                if (freq < F_MIN || freq > F_MAX) continue
-                val band = (log10(freq / F_MIN) / log10(F_MAX / F_MIN) * BANDS).toInt().coerceIn(0, BANDS - 1)
+                if (freq < F_MIN || freq > fMax) continue
+                val band = (log10(freq / F_MIN) / logRange * BANDS).toInt().coerceIn(0, BANDS - 1)
                 val db = (10 * log10(power + 1e-12)).toFloat()
                 if (db > bandMax[band]) bandMax[band] = db
             }
@@ -308,26 +410,108 @@ object SpectrogramCheck {
 
         fun finish() {
             if (groupCount > 0) { columnData.add(groupAcc); groupCount = 0 }
+            if (blockCount > 0) { blockRms.add(sqrt(blockAcc / blockCount)); blockCount = 0 }
         }
 
         fun cutoffHz(): Int {
             if (avgFrames == 0L) return 0
-            val effRate = sampleRate.toDouble() / decimate
-            val binHz = effRate / FFT_SIZE
+            val binHz = sampleRate.toDouble() / fftSize
             var peak = 0.0
-            for (bin in 1 until FFT_SIZE / 2) if (avgPower[bin] > peak) peak = avgPower[bin]
+            for (bin in 1 until fftSize / 2) {
+                if (bin * binHz > 20000) break
+                if (avgPower[bin] > peak) peak = avgPower[bin]
+            }
             if (peak <= 0) return 0
-            // Highest frequency whose smoothed average level stays
-            // within 72 dB of the spectral peak.
             var cutoff = 0
             val smooth = 9
-            for (bin in smooth until FFT_SIZE / 2 - smooth) {
+            for (bin in smooth until fftSize / 2 - smooth) {
+                if (bin * binHz > 22000) break
                 var sum = 0.0
                 for (k in -smooth..smooth) sum += avgPower[bin + k]
                 val db = 10 * log10(sum / (2 * smooth + 1) / peak + 1e-12)
                 if (db > -72) cutoff = (bin * binHz).toInt()
             }
-            return min(cutoff, (effRate / 2).toInt())
+            return min(cutoff, 22050)
+        }
+
+        /** Energy of [fromHz, toHz) relative to total, in dB. */
+        fun bandEnergyDb(fromHz: Double, toHz: Double): Double {
+            val binHz = sampleRate.toDouble() / fftSize
+            var total = 0.0; var part = 0.0
+            for (bin in 1 until fftSize / 2) {
+                total += avgPower[bin]
+                val f = bin * binHz
+                if (f >= fromHz && f < toHz) part += avgPower[bin]
+            }
+            if (total <= 0 || part <= 0) return -120.0
+            return 10 * log10(part / total)
+        }
+
+        private fun db(v: Double) = 20 * log10(max(v, 1e-9))
+        private fun timeStr(sec: Double) = "${(sec / 60).toInt()}:${String.format(Locale.US, "%04.1f", sec % 60)}"
+
+        fun metrics(track: Track, cutoffHz: Int): List<Pair<String, String>> {
+            val n = max(1L, frames).toDouble()
+            val rmsL = sqrt(sumL2 / n); val rmsR = sqrt(sumR2 / n)
+            val rms = sqrt((sumL2 + sumR2) / (2 * n))
+            val peak = max(peakL, peakR)
+            val balance = db(rmsR) - db(rmsL)
+            val corr = if (sumL2 > 0 && sumR2 > 0) sumLR / sqrt(sumL2 * sumR2) else 0.0
+            val midE = (sumL2 + sumR2 + 2 * sumLR) / 4
+            val sideE = (sumL2 + sumR2 - 2 * sumLR) / 4
+            val sideMid = if (midE > 0) 10 * log10(max(sideE, 1e-12) / midE) else -120.0
+            val dc = (sumL + sumR) / (2 * n) * 100
+            // silence head/tail at -60 dBFS block threshold
+            var head = 0; while (head < blockRms.size && db(blockRms[head]) < -60) head++
+            var tail = 0; while (tail < blockRms.size && db(blockRms[blockRms.size - 1 - tail]) < -60) tail++
+            // DR: peak vs RMS of loudest 20% of 100 ms blocks (approx TT DR)
+            val sortedBlocks = blockRms.sortedDescending()
+            val loudCount = max(1, sortedBlocks.size / 5)
+            val loudRms = sqrt(sortedBlocks.take(loudCount).sumOf { it * it } / loudCount)
+            val dr = db(peak) - db(loudRms)
+            // Integrated LUFS with absolute + relative gating (simplified)
+            val lufs = integratedLufs()
+            val suggestedGain = -18.0 - lufs
+            val headroom = -db(truePeak)
+            val out = ArrayList<Pair<String, String>>()
+            out += "Điểm cắt phổ" to "${fmt(cutoffHz / 1000.0)} kHz"
+            out += "Đỉnh" to "${fmt(db(peak), 2)} dBFS tại ${timeStr(peakAtSec)}"
+            out += "Đỉnh thực" to "${fmt(db(truePeak), 2)} dBTP"
+            out += "RMS" to "${fmt(db(rms))} dBFS"
+            out += "Dải động" to "DR${dr.toInt()}"
+            out += "Độ to" to "${fmt(lufs)} LUFS"
+            out += "Khuếch đại đề xuất" to "${if (suggestedGain >= 0) "+" else ""}${fmt(suggestedGain, 2)} dB"
+            out += "Khoảng dự trữ" to "${if (headroom >= 0) "+" else ""}${fmt(headroom, 2)} dB"
+            out += "Cân bằng kênh" to when {
+                abs(balance) < 0.1 -> "Giữa"
+                balance > 0 -> "Phải +${fmt(balance, 2)} dB"
+                else -> "Trái +${fmt(-balance, 2)} dB"
+            }
+            out += "Tương quan stereo" to fmt(corr, 2)
+            out += "Side/Mid" to "${fmt(sideMid)} dB"
+            out += "Theo kênh" to "L: đỉnh ${fmt(db(peakL))}, RMS ${fmt(db(rmsL))} dBFS · R: đỉnh ${fmt(db(peakR))}, RMS ${fmt(db(rmsR))} dBFS"
+            out += "Hạ âm (<60 Hz)" to "${fmt(bandEnergyDb(0.0, 60.0))} dB"
+            out += "Bass (60–250 Hz)" to "${fmt(bandEnergyDb(60.0, 250.0))} dB"
+            out += "Mid (250 Hz–4 kHz)" to "${fmt(bandEnergyDb(250.0, 4000.0))} dB"
+            out += "Treble (4–20 kHz)" to "${fmt(bandEnergyDb(4000.0, 20000.0))} dB"
+            if (sampleRate > 48000) out += "Siêu âm (>20 kHz)" to "${fmt(bandEnergyDb(20000.0, Double.MAX_VALUE))} dB"
+            out += "Khoảng lặng đầu" to "${fmt(head / 10.0, 2)} s"
+            out += "Khoảng lặng cuối" to "${fmt(tail / 10.0, 2)} s"
+            out += "Độ lệch DC" to "${fmt(dc, 4)}%"
+            out += "Vỡ tiếng" to if (truePeak > 1.0) "Có (đỉnh thực vượt 0 dBTP)" else "Không"
+            return out
+        }
+
+        private fun integratedLufs(): Double {
+            if (lufsBlocks.isEmpty()) return -70.0
+            fun loudness(energies: List<Double>): Double {
+                if (energies.isEmpty()) return -70.0
+                return -0.691 + 10 * log10(max(energies.average(), 1e-12))
+            }
+            val absGated = lufsBlocks.filter { -0.691 + 10 * log10(max(it, 1e-12)) > -70 }
+            val first = loudness(absGated)
+            val relGated = absGated.filter { -0.691 + 10 * log10(max(it, 1e-12)) > first - 10 }
+            return loudness(relGated)
         }
 
         fun render(track: Track): Bitmap {
@@ -337,7 +521,6 @@ object SpectrogramCheck {
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             canvas.drawColor(0xFF07181D.toInt())
-            // global level reference: 99.5th percentile of column maxima
             val all = columnData.flatMap { it.asIterable() }.sorted()
             val ref = if (all.isEmpty()) 0f else all[(all.size * 0.995).toInt().coerceIn(0, all.size - 1)]
             val paint = Paint()
@@ -348,33 +531,33 @@ object SpectrogramCheck {
                 val column = columnData[c]
                 val x0 = left + c * colW
                 for (b in 0 until BANDS) {
-                    val v = ((column[b] - (ref - 78f)) / 78f).coerceIn(0f, 1f).pow(1.35f)
+                    val v = ((column[b] - (ref - 84f)) / 84f).coerceIn(0f, 1f).pow(1.35f)
                     paint.color = inferno(v)
                     val y1 = top + plotH - b * rowH
                     canvas.drawRect(x0, y1 - rowH - 0.5f, x0 + colW + 0.5f, y1, paint)
                 }
             }
-            // axes
             val label = Paint().apply { color = 0xFF9FB8BE.toInt(); textSize = 26f; isAntiAlias = true }
             val grid = Paint().apply { color = 0x33FFFFFF; strokeWidth = 1f }
-            for (freq in listOf(100.0, 250.0, 1000.0, 4000.0, 10000.0, 20000.0)) {
-                val frac = log10(freq / F_MIN) / log10(F_MAX / F_MIN)
+            val freqLabels = listOf(50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0, 100000.0, 200000.0)
+                .filter { it in F_MIN..fMax }
+            for (freq in freqLabels) {
+                val frac = log10(freq / F_MIN) / log10(fMax / F_MIN)
                 val y = (top + plotH - frac * plotH).toFloat()
                 canvas.drawLine(left.toFloat(), y, (left + plotW).toFloat(), y, grid)
                 val text = if (freq >= 1000) "${(freq / 1000).toInt()}k" else "${freq.toInt()}"
-                canvas.drawText(text, 18f, y + 9f, label)
+                canvas.drawText(text, 14f, y + 9f, label)
             }
             val durSec = track.durationMs / 1000
             for (i in 0..4) {
                 val x = left + plotW * i / 4f
                 val sec = durSec * i / 4
-                canvas.drawText("${sec / 60}:${String.format("%02d", sec % 60)}", x - 22f, (h - 18).toFloat(), label)
+                canvas.drawText("${sec / 60}:${String.format(Locale.US, "%02d", sec % 60)}", x - 22f, (h - 18).toFloat(), label)
             }
             return bmp
         }
 
         private fun inferno(v: Float): Int {
-            // black -> purple -> magenta -> orange -> yellow-white
             val stops = arrayOf(
                 intArrayOf(0, 0, 4), intArrayOf(40, 11, 84), intArrayOf(101, 21, 110),
                 intArrayOf(187, 55, 84), intArrayOf(249, 142, 9), intArrayOf(252, 255, 164)
@@ -420,6 +603,40 @@ object SpectrogramCheck {
                     i += len
                 }
                 len = len shl 1
+            }
+        }
+    }
+
+    private class Biquad(
+        private val b0: Double = 1.0, private val b1: Double = 0.0, private val b2: Double = 0.0,
+        private val a1: Double = 0.0, private val a2: Double = 0.0
+    ) {
+        private var x1 = 0.0; private var x2 = 0.0; private var y1 = 0.0; private var y2 = 0.0
+        fun process(x: Double): Double {
+            val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1; x1 = x; y2 = y1; y1 = y
+            return y
+        }
+        companion object {
+            /** BS.1770 stage 1: high shelf +4 dB at ~1680 Hz. */
+            fun shelf(sr: Int): Biquad {
+                val f = 1681.974450955533; val g = 3.999843853973347; val q = 0.7071752369554196
+                val k = tan(PI * f / sr); val vh = 10.0.pow(g / 20); val vb = vh.pow(0.4996667741545416)
+                val a0 = 1 + k / q + k * k
+                return Biquad(
+                    (vh + vb * k / q + k * k) / a0,
+                    2 * (k * k - vh) / a0,
+                    (vh - vb * k / q + k * k) / a0,
+                    2 * (k * k - 1) / a0,
+                    (1 - k / q + k * k) / a0
+                )
+            }
+            /** BS.1770 stage 2: high pass at ~38 Hz. */
+            fun highPass(sr: Int): Biquad {
+                val f = 38.13547087602444; val q = 0.5003270373238773
+                val k = tan(PI * f / sr)
+                val a0 = 1 + k / q + k * k
+                return Biquad(1 / a0, -2 / a0, 1 / a0, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0)
             }
         }
     }

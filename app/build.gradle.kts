@@ -8,8 +8,8 @@ android {
         applicationId = "com.mio.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 70
-        versionName = "1.1.57"
+        versionCode = 71
+        versionName = "1.1.58"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // v1.1.55 — arm64 only: the x86_64 native libs were 36 MB
         // of dead weight on phones.

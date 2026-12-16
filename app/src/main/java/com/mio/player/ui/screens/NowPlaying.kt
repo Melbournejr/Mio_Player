@@ -3,6 +3,8 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -628,7 +630,7 @@ import kotlinx.coroutines.withContext
         shape = CardLarge,
         title = { Text("Thông tin bài hát", color = MioText, fontSize = 20.sp, fontWeight = FontWeight.Bold) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 TrackInfoRow("Tên bài", track.title)
                 TrackInfoRow("Nghệ sĩ", track.artist)
                 TrackInfoRow("Album", track.album)
@@ -686,6 +688,12 @@ import kotlinx.coroutines.withContext
             "Trục ngang: thời gian · trục dọc: tần số (dưới trầm, trên cao) · càng sáng càng to.",
             color = MioTextSecondary, fontSize = 12.sp
         )
+        // v1.1.58 — Poweramp-style measurement table.
+        if (current.metrics.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("Phân tích âm thanh", color = MioText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            current.metrics.forEach { (label, value) -> TrackInfoRow(label, value) }
+        }
     } else if (progress != null) {
         Spacer(Modifier.height(6.dp))
         LinearProgressIndicator(
