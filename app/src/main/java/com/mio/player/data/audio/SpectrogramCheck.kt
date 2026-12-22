@@ -283,6 +283,7 @@ object SpectrogramCheck {
         private var groupCount = 0
         private var groupSize = 1
         private var avgPower = DoubleArray(2048)
+        private var binBand = IntArray(2048) { -1 }
         private var avgFrames = 0L
         private val durationSec = max(1.0, durationMs / 1000.0)
         val columns: Int get() = columnData.size
@@ -305,18 +306,29 @@ object SpectrogramCheck {
 
         fun setSampleRate(sr: Int) {
             sampleRate = sr
+            // v1.1.61 — scan speed: 32k FFT every 8k samples at
+            // 352,8 kHz took minutes on the user's phone. Columns
+            // are grouped to ~720 anyway, so 16k FFT with hop = FFT/2
+            // at high rates loses nothing visible and is ~4x faster.
             fftSize = when {
-                sr >= 320000 -> 32768
                 sr >= 160000 -> 16384
                 sr >= 80000 -> 8192
                 else -> 4096
             }
-            hop = fftSize / 4
+            hop = if (sr >= 160000) fftSize / 2 else fftSize / 4
             fMax = min(200000.0, sr / 2.0 * 0.96)
             ring = FloatArray(fftSize); ringPos = 0; sinceHop = 0
             window = FloatArray(fftSize) { (0.5 - 0.5 * cos(2 * PI * it / (fftSize - 1))).toFloat() }
             re = FloatArray(fftSize); im = FloatArray(fftSize)
             avgPower = DoubleArray(fftSize / 2)
+            // v1.1.61 — bin->band lookup table (was log10 per bin per frame).
+            val binHz0 = sr.toDouble() / fftSize
+            val logRange0 = log10(fMax / F_MIN)
+            binBand = IntArray(fftSize / 2) { bin ->
+                val freq = bin * binHz0
+                if (freq < F_MIN || freq > fMax) -1
+                else (log10(freq / F_MIN) / logRange0 * BANDS).toInt().coerceIn(0, BANDS - 1)
+            }
             val estFrames = (durationSec * sr / hop).toInt()
             groupSize = max(1, estFrames / TARGET_COLUMNS)
             // K-weighting (ITU-R BS.1770): high shelf + high pass.
@@ -411,15 +423,12 @@ object SpectrogramCheck {
                 im[i] = 0f
             }
             fft(re, im)
-            val binHz = sampleRate.toDouble() / fftSize
             val bandMax = FloatArray(BANDS) { -120f }
-            val logRange = log10(fMax / F_MIN)
             for (bin in 1 until fftSize / 2) {
                 val power = (re[bin] * re[bin] + im[bin] * im[bin]).toDouble()
                 avgPower[bin] += power
-                val freq = bin * binHz
-                if (freq < F_MIN || freq > fMax) continue
-                val band = (log10(freq / F_MIN) / logRange * BANDS).toInt().coerceIn(0, BANDS - 1)
+                val band = binBand[bin]
+                if (band < 0) continue
                 val db = (10 * log10(power + 1e-12)).toFloat()
                 if (db > bandMax[band]) bandMax[band] = db
             }
