@@ -315,6 +315,7 @@ import kotlinx.coroutines.launch
         val pm = (ctx.applicationContext as com.mio.player.MioApp).container.playerManager
         val bpOn by settings.flow(com.mio.player.data.prefs.SettingsStore.KEY_BIT_PERFECT_USB, false).collectAsState(initial = false)
         val bpState by pm.bitPerfectState.collectAsState()
+        val bpFallback by pm.bitPerfectFallback.collectAsState()
         Text("Bit-perfect USB (Android 14+)", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Text("Cắm USB DAC rồi bật: nhạc PCM ra đúng tần số gốc của file, không qua bộ trộn 48 kHz, không EQ/ReplayGain. Bit-perfect được ưu tiên hơn Hi-Res AAudio khi có DAC. DSD giải mã thành PCM 176,4 kHz rồi ra bit-perfect, trừ khi bật DoP ở mục 3.", color = MioTextSecondary, fontSize = 13.sp)
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -329,6 +330,7 @@ import kotlinx.coroutines.launch
             !com.mio.player.data.audio.UsbBitPerfectManager.isApiSupported -> "Máy này chưa có Android 14, không dùng được."
             bpState.active -> "Đang chạy bit-perfect: ${bpState.deviceName} · ${bpState.sampleRateHz / 1000} kHz"
             bpOn && pm.bitPerfect.findUsbDevice() == null -> "Đã bật — cắm USB DAC vào để dùng."
+            bpOn && bpFallback -> "Máy không cấp bit-perfect cho DAC này — đang dùng AAudio exclusive ra thẳng DAC thay thế (bỏ qua bộ trộn 48 kHz)."
             bpOn -> "Đã bật — DAC này không hỗ trợ bit-perfect ở tần số của bài đang phát, đang phát thường."
             else -> "Tắt — đang phát qua bộ trộn thường (48 kHz)."
         }

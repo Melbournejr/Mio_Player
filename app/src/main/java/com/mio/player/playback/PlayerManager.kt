@@ -387,6 +387,13 @@ class PlayerManager(private val ctx: Context) {
      *  get. [bitPerfectEnabled] is the user's Settings toggle. */
     val bitPerfect = UsbBitPerfectManager(ctx.applicationContext)
     val bitPerfectState: StateFlow<UsbBitPerfectManager.State> = bitPerfect.state
+    // v1.1.62 — true when the user asked for bit-perfect, a USB DAC
+    // is present, but the HAL offers no BIT_PERFECT mixer attribute
+    // at all (user's Xiaomi 14 Pro + TX-384Khz log 2026-12-22: every
+    // offered attribute is behavior 0 = default). Then AAudio
+    // exclusive to the DAC is forced as the bypass-the-mixer path.
+    private val _bitPerfectFallback = MutableStateFlow(false)
+    val bitPerfectFallback: StateFlow<Boolean> = _bitPerfectFallback
     var bitPerfectEnabled: Boolean = false
     /** v1.1.39 — Hi-Res AAudio (step 3 of the hi-res plan). The provider
      *  serves an AAudio exclusive (MMAP) output at the file's native
@@ -470,6 +477,8 @@ class PlayerManager(private val ctx: Context) {
         fun disengage() {
             aaudioProvider.usbBitPerfectOutput = false
             dopRenderer.enabled = false
+            _bitPerfectFallback.value = false
+            aaudioProvider.hiResEnabled = hiResAaudioEnabled
             if (bitPerfect.state.value.active) {
                 bitPerfect.clearPreferred()
                 fx.setBitPerfectBypass(false)
@@ -509,10 +518,18 @@ class PlayerManager(private val ctx: Context) {
             else android.media.AudioFormat.ENCODING_PCM_16BIT
         val attrs = bitPerfect.findBitPerfect(device, outRate, encoding)
         if (attrs == null) {
-            disengage()
-            com.mio.player.data.log.MioLog.event(ctx, "BitPerfect NO MATCH ${outRate}Hz enc=$encoding dop=$dopCarrier on ${device.productName}; HAL offers: ${bitPerfect.supportedSummary(device)}")
+            // v1.1.62 — no bit-perfect attribute: force AAudio
+            // exclusive to the DAC instead of silently falling back
+            // to the 48 kHz mixer (the user's log proved the HAL
+            // offers behavior-0 attributes only).
+            aaudioProvider.usbBitPerfectOutput = false
+            dopRenderer.enabled = false
+            _bitPerfectFallback.value = true
+            aaudioProvider.hiResEnabled = true
+            com.mio.player.data.log.MioLog.event(ctx, "BitPerfect NO MATCH ${outRate}Hz enc=$encoding dop=$dopCarrier on ${device.productName}; AAudio exclusive fallback ON; HAL offers: ${bitPerfect.supportedSummary(device)}")
             return
         }
+        _bitPerfectFallback.value = false
         aaudioProvider.usbBitPerfectOutput = true
         dopRenderer.enabled = dopCarrier > 0
         if (bitPerfect.setPreferred(device, attrs)) {
