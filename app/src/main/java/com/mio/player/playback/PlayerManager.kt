@@ -23,6 +23,12 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
 import com.mio.player.playback.dsd.DsdExtractor
+import com.mio.player.playback.dsd.DopRenderer
+import android.os.Handler
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import java.util.ArrayList
 import com.mio.player.data.audio.AudioEffectsManager
 import com.mio.player.data.audio.AaudioOutputProvider
 import com.mio.player.data.audio.AaudioProbe
@@ -199,6 +205,11 @@ class PlayerManager(private val ctx: Context) {
     // said. Declaring the provider here (it only needs a Context)
     // makes buildAudioSink receive the real instance.
     val aaudioProvider = AaudioOutputProvider(ctx.applicationContext, false)
+    /** v1.1.60 — DoP renderer, declared before `player` for the same
+     *  init-order reason as the AAudio provider. Inert unless the
+     *  user's DoP toggle + USB DAC + bit-perfect all line up. */
+    val dopRenderer = DopRenderer(ctx.applicationContext)
+    var dopEnabled: Boolean = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val player: ExoPlayer = ExoPlayer.Builder(ctx)
         .setRenderersFactory(
@@ -256,6 +267,27 @@ class PlayerManager(private val ctx: Context) {
             // the sink — and the next step is streaming decode (see the
             // v1.1.5 report), not another sink rework.
             object : DefaultRenderersFactory(ctx) {
+                // v1.1.60 — DoP renderer first: it only claims DSD
+                // formats while enabled (toggle + USB DAC +
+                // bit-perfect), otherwise it reports unsupported and
+                // the FFmpeg DSD renderer below handles DSD as before.
+                override fun buildAudioRenderers(
+                    context: Context,
+                    extensionRendererMode: Int,
+                    mediaCodecSelector: MediaCodecSelector,
+                    enableDecoderFallback: Boolean,
+                    audioSink: AudioSink,
+                    eventHandler: Handler,
+                    eventListener: AudioRendererEventListener,
+                    out: ArrayList<Renderer>
+                ) {
+                    out.add(dopRenderer)
+                    super.buildAudioRenderers(
+                        context, extensionRendererMode, mediaCodecSelector,
+                        enableDecoderFallback, audioSink, eventHandler,
+                        eventListener, out
+                    )
+                }
                 override fun buildAudioSink(
                     context: Context,
                     enableFloatOutput: Boolean,
@@ -437,6 +469,7 @@ class PlayerManager(private val ctx: Context) {
         // AAudio exclusive remains the better path.
         fun disengage() {
             aaudioProvider.usbBitPerfectOutput = false
+            dopRenderer.enabled = false
             if (bitPerfect.state.value.active) {
                 bitPerfect.clearPreferred()
                 fx.setBitPerfectBypass(false)
@@ -454,23 +487,38 @@ class PlayerManager(private val ctx: Context) {
             return
         }
         val isDsd = DsdSupport.isDsd(track.path)
-        val outRate = if (isDsd) DsdSupport.CACHED_PCM_SAMPLE_RATE_HZ else track.sampleRateHz
+        // v1.1.60 — DoP: DSD64 carrier 176,4 kHz, DSD128 carrier
+        // 352,8 kHz, both 24-bit packed. Only with the user's DoP
+        // toggle on; otherwise DSD decodes to PCM 176,4 kHz as before.
+        val dopCarrier = if (isDsd && dopEnabled) when (track.dsdRate) {
+            "DSD64" -> 176_400
+            "DSD128" -> 352_800
+            else -> 0
+        } else 0
+        val outRate = when {
+            dopCarrier > 0 -> dopCarrier
+            isDsd -> DsdSupport.CACHED_PCM_SAMPLE_RATE_HZ
+            else -> track.sampleRateHz
+        }
         // v1.1.59 — the sink's real output encoding is 16-bit PCM
         // (MediaCodec decode + DSD decimator; float output is off).
         // Matching the FILE's bit depth (24-bit FLAC -> 24-bit
         // attribute) never matched the AudioTrack format, so the
         // framework could not engage bit-perfect for hi-res files.
-        val attrs = bitPerfect.findBitPerfect(device, outRate, android.media.AudioFormat.ENCODING_PCM_16BIT)
+        val encoding = if (dopCarrier > 0) android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED
+            else android.media.AudioFormat.ENCODING_PCM_16BIT
+        val attrs = bitPerfect.findBitPerfect(device, outRate, encoding)
         if (attrs == null) {
             disengage()
-            com.mio.player.data.log.MioLog.event(ctx, "BitPerfect NO MATCH ${outRate}Hz/16bit on ${device.productName}; HAL offers: ${bitPerfect.supportedSummary(device)}")
+            com.mio.player.data.log.MioLog.event(ctx, "BitPerfect NO MATCH ${outRate}Hz enc=$encoding dop=$dopCarrier on ${device.productName}; HAL offers: ${bitPerfect.supportedSummary(device)}")
             return
         }
         aaudioProvider.usbBitPerfectOutput = true
+        dopRenderer.enabled = dopCarrier > 0
         if (bitPerfect.setPreferred(device, attrs)) {
             fx.setBitPerfectBypass(true)
             player.volume = 1.0f
-            com.mio.player.data.log.MioLog.event(ctx, "BitPerfect ENGAGED ${outRate}Hz/16bit on ${device.productName}")
+            com.mio.player.data.log.MioLog.event(ctx, "BitPerfect ENGAGED ${outRate}Hz enc=$encoding dop=$dopCarrier on ${device.productName}")
         }
     }
     /** Named applyBitPerfectEnabled, not setBitPerfectEnabled: `var
@@ -517,6 +565,28 @@ class PlayerManager(private val ctx: Context) {
      *  real restart (stop + prepare) re-initializes the renderers, so
      *  configure() runs again and getAudioOutput() is called with the
      *  new mode. Brief audio gap on toggle is expected. */
+    /** v1.1.60 — DoP toggle. Named applyDopEnabled for the same
+     *  setter-clash reason as applyBitPerfectEnabled. Restarting the
+     *  track re-runs renderer selection so DSD switches between the
+     *  FFmpeg PCM path and the DoP carrier path. */
+    fun applyDopEnabled(enabled: Boolean) {
+        dopEnabled = enabled
+        scope.launch { runCatching { settings.set(SettingsStore.KEY_DOP, enabled) } }
+        updateBitPerfect()
+        val track = currentTrack
+        if (track != null && player.playbackState != Player.STATE_IDLE) {
+            val wasPlaying = player.isPlaying
+            val pos = player.currentPosition
+            val idx = player.currentMediaItemIndex
+            if (idx >= 0) {
+                player.stop()
+                player.prepare()
+                player.seekTo(idx, pos)
+                if (wasPlaying) player.play()
+            }
+        }
+        refreshHiResState()
+    }
     fun applyHiResAaudioEnabled(enabled: Boolean) {
         hiResAaudioEnabled = enabled
         aaudioProvider.hiResEnabled = enabled
@@ -569,6 +639,7 @@ class PlayerManager(private val ctx: Context) {
         // can appear or vanish at any time).
         scope.launch {
             bitPerfectEnabled = settings.flow(SettingsStore.KEY_BIT_PERFECT_USB, false).first()
+            dopEnabled = settings.flow(SettingsStore.KEY_DOP, false).first()
             updateBitPerfect()
             // v1.1.39 — restore the Hi-Res AAudio toggle into the
             // provider. The player (and its sink) is built before this

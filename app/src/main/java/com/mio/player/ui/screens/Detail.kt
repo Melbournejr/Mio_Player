@@ -288,15 +288,25 @@ import kotlinx.coroutines.launch
     val settings = (ctx.applicationContext as com.mio.player.MioApp).container.settings
     val scope = rememberCoroutineScope()
     SettingsSubScreen(nav, "Âm thanh") {
-        Text("Chỉnh EQ, hiệu ứng và chất lượng phát nhạc.", color = MioTextSecondary, fontSize = 13.sp)
-        Spacer(Modifier.height(12.dp))
-        GradientButton("Equalizer & sound") { nav.navigate(Routes.EQ) }
-        Spacer(Modifier.height(12.dp))
-        androidx.compose.material3.TextButton(onClick = { nav.navigate(Routes.EQ) }) { Text("Chỉnh âm tai nghe (Harman target)", color = MioCyan) }
+        // v1.1.60 — Poweramp-style layout: current output status
+        // first, then driver/output options grouped by device path
+        // (USB DAC, internal DAC, DSD), EQ, and cache last.
+        val pm0 = (ctx.applicationContext as com.mio.player.MioApp).container.playerManager
+        val outName by pm0.outputDeviceName.collectAsState()
+        val bpState0 by pm0.bitPerfectState.collectAsState()
+        val hiResState0 by pm0.hiResState.collectAsState()
+        Text("Đầu ra hiện tại", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        val driverStatus = when {
+            bpState0.active -> "Bit-perfect USB · ${bpState0.sampleRateHz / 1000} kHz"
+            hiResState0 is com.mio.player.data.audio.AaudioOutputProvider.AaudioState.Active ->
+                "AAudio exclusive · ${(hiResState0 as com.mio.player.data.audio.AaudioOutputProvider.AaudioState.Active).sampleRate / 1000} kHz"
+            else -> "Bộ trộn Android (48 kHz)"
+        }
+        Text("Thiết bị: ${outName.ifBlank { "Loa máy" }}", color = MioTextSecondary, fontSize = 13.sp)
+        Text("Driver: $driverStatus", color = MioTextSecondary, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
-        Text("Chất lượng nhạc", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text("Original files play as-is. DSD (.dsf/.dff) plays natively; only files the native decoder can't handle (e.g. DST-compressed .dff) are decoded once to a 176.4 kHz PCM WAV cache as a fallback, then played from cache.", color = MioTextSecondary, fontSize = 13.sp)
-        Spacer(Modifier.height(16.dp))
+        Text("1 · USB DAC", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
         // v1.1.37 — USB bit-perfect (Android 14+): when a USB DAC is
         // connected, the mixer runs bit-perfect at the track's native
         // rate instead of resampling to 48 kHz. While it is active the
@@ -306,7 +316,7 @@ import kotlinx.coroutines.launch
         val bpOn by settings.flow(com.mio.player.data.prefs.SettingsStore.KEY_BIT_PERFECT_USB, false).collectAsState(initial = false)
         val bpState by pm.bitPerfectState.collectAsState()
         Text("Bit-perfect USB (Android 14+)", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text("Cắm USB DAC rồi bật: nhạc PCM ra đúng tần số gốc của file, không qua bộ trộn 48 kHz, không EQ/ReplayGain. Bit-perfect được ưu tiên hơn Hi-Res AAudio khi có DAC. DSD vẫn giải mã thành PCM 176,4 kHz rồi ra bit-perfect (chưa xuất DSD nguyên bản DoP).", color = MioTextSecondary, fontSize = 13.sp)
+        Text("Cắm USB DAC rồi bật: nhạc PCM ra đúng tần số gốc của file, không qua bộ trộn 48 kHz, không EQ/ReplayGain. Bit-perfect được ưu tiên hơn Hi-Res AAudio khi có DAC. DSD giải mã thành PCM 176,4 kHz rồi ra bit-perfect, trừ khi bật DoP ở mục 3.", color = MioTextSecondary, fontSize = 13.sp)
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (bpOn) "Đang bật" else "Đang tắt", color = MioText, modifier = Modifier.weight(1f))
             androidx.compose.material3.Switch(
@@ -324,6 +334,8 @@ import kotlinx.coroutines.launch
         }
         Text(bpStatus, color = MioTextSecondary, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
+        Text("2 · DAC trong máy", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
         // v1.1.39 — Hi-Res AAudio (internal DAC): bypasses the 48 kHz
         // mixer with an exclusive AAudio stream at the file's native
         // rate, so a 96/192 kHz FLAC reaches the internal DAC without
@@ -356,9 +368,38 @@ import kotlinx.coroutines.launch
                 "Đã bật — phát một bài để mở luồng AAudio."
         }
         Text(hiResStatus, color = MioTextSecondary, fontSize = 13.sp)
-        // v1.1.53 — connected output device.
-        Text("Thiết bị ra: ${outputDeviceName.ifBlank { "Loa máy" }}", color = MioTextSecondary, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
+        // v1.1.60 — DoP (DSD over PCM) for DSD-capable USB DACs.
+        Text("3 · DSD", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text("Xuất DSD nguyên bản (DoP) qua USB DAC", color = MioText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text("Chỉ bật khi DAC hỗ trợ DSD/DoP (spec ghi DSD64/128/256 native hoặc DoP) và đã bật Bit-perfect USB ở mục 1. DSD64 ra sóng mang 176,4 kHz, DSD128 ra 352,8 kHz, 24-bit. DAC chỉ chạy PCM sẽ phát sóng mang này thành tiếng nhiễu lớn — giảm âm lượng trước khi thử lần đầu.", color = MioTextSecondary, fontSize = 13.sp)
+        val dopOn by settings.flow(com.mio.player.data.prefs.SettingsStore.KEY_DOP, false).collectAsState(initial = false)
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (dopOn) "Đang bật" else "Đang tắt", color = MioText, modifier = Modifier.weight(1f))
+            androidx.compose.material3.Switch(
+                checked = dopOn,
+                onCheckedChange = { v -> scope.launch { pm.applyDopEnabled(v) } }
+            )
+        }
+        Text(
+            when {
+                !dopOn -> "Tắt — DSD giải mã thành PCM 176,4 kHz trong app."
+                !bpOn -> "Đã bật DoP nhưng Bit-perfect USB đang tắt — bật mục 1 thì DoP mới chạy."
+                pm.bitPerfect.findUsbDevice() == null -> "Đã bật — cắm USB DAC hỗ trợ DSD vào để dùng."
+                else -> "Đã bật — phát file DSD64/DSD128 để DAC nhận DoP."
+            },
+            color = MioTextSecondary, fontSize = 13.sp
+        )
+        Spacer(Modifier.height(16.dp))
+        Text("4 · EQ & hiệu ứng", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        GradientButton("Equalizer & sound") { nav.navigate(Routes.EQ) }
+        Spacer(Modifier.height(8.dp))
+        androidx.compose.material3.TextButton(onClick = { nav.navigate(Routes.EQ) }) { Text("Chỉnh âm tai nghe (Harman target)", color = MioCyan) }
+        Spacer(Modifier.height(16.dp))
+        Text("5 · Bộ nhớ đệm", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
         val cacheSizeMb = remember {
             val dir = java.io.File(ctx.cacheDir, "dsd-cache")
             (dir.listFiles()?.sumOf { it.length() } ?: 0L) / (1024 * 1024)
