@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.BaseRenderer
@@ -75,7 +76,7 @@ class DopRenderer(private val ctx: Context) : BaseRenderer(C.TRACK_TYPE_AUDIO), 
         return RendererCapabilities.create(C.FORMAT_HANDLED)
     }
 
-    override fun onPositionReset(positionUs: Long, joining: Boolean) {
+    override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
         basePositionUs = positionUs
         framesWritten = 0
         pending = ByteArray(0); pendingPos = 0
@@ -263,8 +264,12 @@ class DopRenderer(private val ctx: Context) : BaseRenderer(C.TRACK_TYPE_AUDIO), 
         return basePositionUs + head * 1_000_000L / carrierRate
     }
 
-    override fun setPlaybackSpeed(speed: Float) {
+    override fun getMediaClock(): MediaClock = this
+
+    override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
         // DoP carrier rate is fixed by the DSD rate; speed changes
         // would break the marker. Ignore (bit-perfect means untouched).
     }
+
+    override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT
 }
