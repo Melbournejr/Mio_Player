@@ -306,7 +306,7 @@ import kotlinx.coroutines.launch
         val bpOn by settings.flow(com.mio.player.data.prefs.SettingsStore.KEY_BIT_PERFECT_USB, false).collectAsState(initial = false)
         val bpState by pm.bitPerfectState.collectAsState()
         Text("Bit-perfect USB (Android 14+)", color = MioText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text("Cắm USB DAC rồi bật: nhạc ra đúng tần số gốc của file, không qua bộ trộn 48 kHz. Khi bật, EQ và ReplayGain tạm tắt vì tín hiệu phải nguyên bản.", color = MioTextSecondary, fontSize = 13.sp)
+        Text("Cắm USB DAC rồi bật: nhạc PCM ra đúng tần số gốc của file, không qua bộ trộn 48 kHz, không EQ/ReplayGain. Bit-perfect được ưu tiên hơn Hi-Res AAudio khi có DAC. DSD vẫn giải mã thành PCM 176,4 kHz rồi ra bit-perfect (chưa xuất DSD nguyên bản DoP).", color = MioTextSecondary, fontSize = 13.sp)
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (bpOn) "Đang bật" else "Đang tắt", color = MioText, modifier = Modifier.weight(1f))
             androidx.compose.material3.Switch(

@@ -47,7 +47,7 @@ object SpectrogramCheck {
     data class Result(val imageFile: File, val verdict: String, val cutoffHz: Int, val metrics: List<Pair<String, String>>)
 
     private fun cacheDir(context: Context) = File(context.cacheDir, "spectrogram").apply { mkdirs() }
-    private fun key(track: Track) = "v2-${track.id}-${track.durationMs}"
+    private fun key(track: Track) = "v3-${track.id}-${track.durationMs}"
 
     fun cached(context: Context, track: Track): Result? {
         val dir = cacheDir(context)
@@ -67,11 +67,17 @@ object SpectrogramCheck {
     /** Blocking; call on IO. [onProgress] receives 0..100. */
     fun analyze(context: Context, track: Track, onProgress: (Int) -> Unit): Result? {
         cached(context, track)?.let { onProgress(100); return it }
-        val analyzer = Analyzer(track.durationMs)
+        // v1.1.59 — each decoder gets a FRESH analyzer: if MediaCodec
+        // dies mid-scan, its partial data must not be added on top of
+        // the FFmpeg rescan (double-counted metrics).
+        var analyzer = Analyzer(track.durationMs)
         val ok = try {
             if (track.format == AudioFormat.DSD) decodeWithFfmpeg(context, track, analyzer, onProgress)
-            else decodeWithMediaCodec(context, track, analyzer, onProgress) ||
+            else if (decodeWithMediaCodec(context, track, analyzer, onProgress)) true
+            else {
+                analyzer = Analyzer(track.durationMs)
                 decodeWithFfmpeg(context, track, analyzer, onProgress)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "analyze failed", e); false
         }
@@ -98,11 +104,26 @@ object SpectrogramCheck {
     private fun verdictText(track: Track, cutoffHz: Int, analyzer: Analyzer): String {
         val khz = String.format(Locale.US, "%.1f", cutoffHz / 1000.0)
         val base = "Phổ nhạc thật kéo tới khoảng $khz kHz."
-        val ultra = analyzer.bandEnergyDb(20000.0, Double.MAX_VALUE)
+        // v1.1.59 — verdict from the SHAPE, not one number. Genuine
+        // DSD also has a loud ultrasonic noise shelf, so shelf energy
+        // alone proves nothing (the v1.1.58 mistake). A PCM->DSD
+        // conversion shows three things together: music stops at the
+        // PCM Nyquist wall (~22,05 kHz for 44,1 kHz), an empty gap
+        // above it, then the DSD noise shelf higher up.
+        val gap = analyzer.bandEnergyDb(24000.0, 60000.0)
+        val shelf = analyzer.bandEnergyDb(60000.0, Double.MAX_VALUE)
+        val wallAtPcmNyquist = cutoffHz in 19000..23500
         return when {
-            track.format == AudioFormat.DSD && ultra > -12 ->
-                "$base Trên 20 kHz chủ yếu là nhiễu siêu âm đặc trưng DSD (${fmt(ultra)} dB), không phải chi tiết nhạc — nguồn gốc nhiều khả năng là PCM 44,1/48 kHz chuyển sang DSD."
-            cutoffHz >= 19000 -> "$base Không thấy vách cắt sớm — file giữ được dải cao đầy đủ, không giống hàng upconvert từ MP3 thấp."
+            track.format == AudioFormat.DSD && wallAtPcmNyquist && gap < -40 && shelf > gap + 15 ->
+                "$base Nhạc dừng đúng vách ~22 kHz, phía trên là khoảng trống rồi mới tới dải nhiễu siêu âm của DSD — dấu hiệu nguồn gốc là PCM 44,1/48 kHz chuyển sang DSD, không phải DSD thu gốc."
+            track.format == AudioFormat.DSD && wallAtPcmNyquist && gap < -40 ->
+                "$base Nhạc dừng đúng vách ~22 kHz và phía trên gần như trống — dấu hiệu nguồn gốc là PCM 44,1/48 kHz chuyển sang DSD."
+            track.format == AudioFormat.DSD ->
+                "$base Không thấy vách cắt cứng quanh 22 kHz kèm khoảng trống phía trên, nên chưa có dấu hiệu file này là PCM chuyển đổi; dải nhiễu siêu âm ở trên cùng là đặc trưng bình thường của DSD."
+            cutoffHz >= 19000 && track.sampleRateHz <= 48000 ->
+                "$base Không thấy vách cắt sớm — file giữ được dải cao đầy đủ, không giống hàng upconvert từ MP3 thấp."
+            cutoffHz >= 19000 ->
+                "$base File hi-res nhưng nhạc thật chỉ tới vùng này, phía trên gần như trống — nghi nguồn gốc là bản 44,1/48 kHz nâng tần số (upconvert)."
             cutoffHz >= 17000 -> "$base Dải cao bị cắt nhẹ ở vùng này, thường gặp ở MP3 256–320 kbps hoặc master gốc vốn ít treble."
             track.format == AudioFormat.MP3 && track.bitrateKbps in 1..160 ->
                 "$base Vách cắt quanh 16 kHz là bình thường với MP3 ${track.bitrateKbps} kbps."
@@ -198,18 +219,20 @@ object SpectrogramCheck {
                 } ?: return false
                 copiedInput
             }
-            // Native-ish analysis rate: DSD at 176.4 kHz (spectrogram
-            // to ~88 kHz, shows the ultrasonic noise shelf), hi-res
-            // PCM at its own rate capped at 192 kHz, else 44.1 kHz.
+            // v1.1.59 — DSD scanned at 352.8 kHz (spectrogram to
+            // ~169 kHz, like Poweramp's 200 kHz view): at 176.4 kHz
+            // FFmpeg's DSD->PCM lowpass ate the ultrasonic noise
+            // shelf, so the plot looked nothing like Poweramp's.
+            // Hi-res PCM keeps its own rate capped at 192 kHz.
             val targetRate = when {
-                track.format == AudioFormat.DSD -> 176400
+                track.format == AudioFormat.DSD -> 352800
                 track.sampleRateHz > 48000 -> min(track.sampleRateHz, 192000)
                 else -> 44100
             }
             analyzer.setSampleRate(targetRate)
-            // Decode in 20 s chunks so the temp file stays small
-            // (stereo f32 at 176.4 kHz would be ~420 MB whole-song).
-            val chunkSec = 20
+            // Decode in chunks so the temp file stays small (stereo
+            // f32 at 352.8 kHz is ~2.8 MB/s).
+            val chunkSec = if (targetRate > 192000) 10 else 20
             val totalSec = max(1, (track.durationMs / 1000).toInt())
             var startSec = 0
             var any = false
@@ -283,6 +306,7 @@ object SpectrogramCheck {
         fun setSampleRate(sr: Int) {
             sampleRate = sr
             fftSize = when {
+                sr >= 320000 -> 32768
                 sr >= 160000 -> 16384
                 sr >= 80000 -> 8192
                 else -> 4096

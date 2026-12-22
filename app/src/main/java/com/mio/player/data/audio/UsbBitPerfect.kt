@@ -101,6 +101,23 @@ class UsbBitPerfectManager(private val ctx: Context) {
         } catch (e: Exception) { Log.w(TAG, "getSupportedMixerAttributes failed", e); null }
     }
 
+    /** v1.1.59 — every mixer attribute the HAL offers for this
+     *  device, for the log: when bit-perfect does not engage we need
+     *  to see whether the HAL offers BIT_PERFECT at all, and at which
+     *  rates/encodings, instead of guessing. */
+    fun supportedSummary(device: AudioDeviceInfo): String {
+        if (!isApiSupported) return "API<34"
+        return try {
+            @Suppress("NewApi")
+            val list = audioManager?.getSupportedMixerAttributes(device) ?: return "null"
+            if (list.isEmpty()) return "empty"
+            list.joinToString("; ") { attr ->
+                @Suppress("NewApi")
+                "${attr.mixerBehavior}/${attr.format.sampleRate}Hz/enc${attr.format.encoding}/mask${attr.format.channelMask}"
+            }
+        } catch (e: Exception) { "error ${e.message}" }
+    }
+
     /** Ask the framework to run this USB device bit-perfect with the
      *  given attributes. Returns true when the call was accepted (the
      *  listener confirms what actually engages). */

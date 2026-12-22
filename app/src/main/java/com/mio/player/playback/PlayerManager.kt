@@ -428,40 +428,49 @@ class PlayerManager(private val ctx: Context) {
      *  chain and ReplayGain are bypassed (the signal must be
      *  untouched); they are restored when it stops. */
     fun updateBitPerfect() {
-        if (!bitPerfectEnabled || !UsbBitPerfectManager.isApiSupported) {
+        // v1.1.59 — bit-perfect and AAudio exclusive are mutually
+        // exclusive outputs: mixer bit-perfect only governs
+        // AudioTrack, so while bit-perfect is engaged the provider
+        // must not hand out an AAudio stream (before this, Hi-Res on
+        // silently nullified bit-perfect). The flag is only set when
+        // a matching BIT_PERFECT attribute really exists — otherwise
+        // AAudio exclusive remains the better path.
+        fun disengage() {
+            aaudioProvider.usbBitPerfectOutput = false
             if (bitPerfect.state.value.active) {
                 bitPerfect.clearPreferred()
                 fx.setBitPerfectBypass(false)
                 applyReplayGain()
             }
+        }
+        if (!bitPerfectEnabled || !UsbBitPerfectManager.isApiSupported) {
+            disengage()
             return
         }
         val device = bitPerfect.findUsbDevice()
         val track = currentTrack
         if (device == null || track == null) {
-            if (bitPerfect.state.value.active) {
-                bitPerfect.clearPreferred()
-                fx.setBitPerfectBypass(false)
-                applyReplayGain()
-            }
+            disengage()
             return
         }
         val isDsd = DsdSupport.isDsd(track.path)
         val outRate = if (isDsd) DsdSupport.CACHED_PCM_SAMPLE_RATE_HZ else track.sampleRateHz
-        val outBits = if (isDsd) 16 else track.bitDepth
-        val attrs = bitPerfect.findBitPerfect(device, outRate, UsbBitPerfectManager.encodingForBitDepth(outBits))
+        // v1.1.59 — the sink's real output encoding is 16-bit PCM
+        // (MediaCodec decode + DSD decimator; float output is off).
+        // Matching the FILE's bit depth (24-bit FLAC -> 24-bit
+        // attribute) never matched the AudioTrack format, so the
+        // framework could not engage bit-perfect for hi-res files.
+        val attrs = bitPerfect.findBitPerfect(device, outRate, android.media.AudioFormat.ENCODING_PCM_16BIT)
         if (attrs == null) {
-            if (bitPerfect.state.value.active) {
-                bitPerfect.clearPreferred()
-                fx.setBitPerfectBypass(false)
-                applyReplayGain()
-            }
-            android.util.Log.i("MioBitPerfect", "no BIT_PERFECT attribute for ${outRate}Hz/${outBits}bit on ${device.productName}")
+            disengage()
+            com.mio.player.data.log.MioLog.event(ctx, "BitPerfect NO MATCH ${outRate}Hz/16bit on ${device.productName}; HAL offers: ${bitPerfect.supportedSummary(device)}")
             return
         }
+        aaudioProvider.usbBitPerfectOutput = true
         if (bitPerfect.setPreferred(device, attrs)) {
             fx.setBitPerfectBypass(true)
             player.volume = 1.0f
+            com.mio.player.data.log.MioLog.event(ctx, "BitPerfect ENGAGED ${outRate}Hz/16bit on ${device.productName}")
         }
     }
     /** Named applyBitPerfectEnabled, not setBitPerfectEnabled: `var
@@ -473,6 +482,22 @@ class PlayerManager(private val ctx: Context) {
         bitPerfectEnabled = enabled
         scope.launch { runCatching { settings.set(SettingsStore.KEY_BIT_PERFECT_USB, enabled) } }
         updateBitPerfect()
+        // v1.1.59 — recreate the output so the AAudio<->AudioTrack
+        // switch actually happens (same stop+prepare as the Hi-Res
+        // toggle; a seek would keep the old output).
+        val track = currentTrack
+        if (track != null && player.playbackState != Player.STATE_IDLE) {
+            val wasPlaying = player.isPlaying
+            val pos = player.currentPosition
+            val idx = player.currentMediaItemIndex
+            if (idx >= 0) {
+                player.stop()
+                player.prepare()
+                player.seekTo(idx, pos)
+                if (wasPlaying) player.play()
+            }
+        }
+        refreshHiResState()
     }
     /** v1.1.39 — Hi-Res AAudio toggle. Named applyHiResAaudioEnabled,
      *  not setHiResAaudioEnabled, for the same platform-declaration

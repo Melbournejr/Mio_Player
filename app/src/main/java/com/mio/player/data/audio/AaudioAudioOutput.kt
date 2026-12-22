@@ -403,7 +403,14 @@ class AaudioOutputProvider(
      *  mixer path. PlayerManager flips this on device changes. */
     @Volatile var bluetoothOutput: Boolean = false
 
-    private val aaudioAllowed: Boolean get() = hiResEnabled && !bluetoothOutput
+    /** v1.1.59 — true while USB bit-perfect is engaged. Mixer
+     *  bit-perfect only applies to AudioTrack outputs; an AAudio
+     *  stream bypasses the mixer entirely, so with Hi-Res on the
+     *  bit-perfect preference silently did nothing. While this is
+     *  set the provider must hand back the AudioTrack output. */
+    @Volatile var usbBitPerfectOutput: Boolean = false
+
+    private val aaudioAllowed: Boolean get() = hiResEnabled && !bluetoothOutput && !usbBitPerfectOutput
 
     private val delegate = AudioTrackAudioOutputProvider.Builder(context).build()
     private val listeners = mutableSetOf<AudioOutputProvider.Listener>()
@@ -446,10 +453,18 @@ class AaudioOutputProvider(
             // active; clear any stale Active state from before the
             // toggle so Settings/Now Playing stop claiming AAudio.
             // v1.1.53 — same for Bluetooth output (mixer path).
-            lastAaudioState = if (bluetoothOutput && hiResEnabled)
-                AaudioState.Fallback("Đang ra Bluetooth — phát qua mixer (codec của hệ thống)")
-            else AaudioState.Idle
-            return config
+            lastAaudioState = when {
+                usbBitPerfectOutput -> AaudioState.Fallback("Bit-perfect USB — phát qua AudioTrack bit-perfect")
+                bluetoothOutput && hiResEnabled ->
+                    AaudioState.Fallback("Đang ra Bluetooth — phát qua mixer (codec của hệ thống)")
+                else -> AaudioState.Idle
+            }
+            // v1.1.59 — vary buffer size so toggling bit-perfect
+            // forces the sink to recreate the output (+2 distinct
+            // from the Hi-Res +1 below).
+            return if (usbBitPerfectOutput)
+                config.buildUpon().setBufferSize(config.bufferSize + 2).build()
+            else config
         }
         // Force the sink to recreate the output when Hi-Res toggles:
         // DefaultAudioSink reuses the current AudioOutput whenever the
